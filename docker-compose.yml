@@ -1,0 +1,57 @@
+# SolTimy — full local stack (API + web) on Solana Devnet.
+#
+#   docker compose up --build        # start & keep alive
+#   docker compose logs -f           # tail logs
+#   docker compose down              # stop
+#
+# The DB (SQLite) and uploaded banners live in the `timy-data` volume so they
+# survive restarts. The treasury keypair produced by the seed script is bind-
+# mounted from ./server/.keys so `treasury` sale mode works inside the container.
+#
+# Override devnet/RPC/secret settings via a root .env file or your shell, e.g.:
+#   RPC_URL=... DAS_RPC_URL=... SESSION_SECRET=... docker compose up
+
+services:
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      PORT: "8787"
+      WEB_ORIGIN: "http://localhost:5173"
+      RPC_URL: "${RPC_URL:-https://api.devnet.solana.com}"
+      DAS_RPC_URL: "${DAS_RPC_URL:-}"
+      SESSION_SECRET: "${SESSION_SECRET:-timy-dev-secret-change-me}"
+      DATABASE_URL: "file:/data/dev.db"
+      UPLOAD_DIR: "/data/uploads"
+      TREASURY_KEYPAIR_PATH: "/app/server/.keys/treasury.json"
+      TREASURY_SECRET: "${TREASURY_SECRET:-}"
+    volumes:
+      - timy-data:/data
+      - ./server/.keys:/app/server/.keys
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_BASE_URL: "${VITE_API_BASE_URL:-http://localhost:8787}"
+      VITE_RPC_URL: "${VITE_RPC_URL:-https://api.devnet.solana.com}"
+      VITE_PHANTOM_APP_ID: "${VITE_PHANTOM_APP_ID:-}"
+    depends_on:
+      - server
+
+volumes:
+  timy-data:
