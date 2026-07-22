@@ -26,10 +26,12 @@ async function main() {
   const expected = output.collection.mint;
   const expectedOwner = output.owner ?? output.authority;
   console.log(`Collection: ${output.collection.name} (${expected})`);
-  console.log(`Expected owner: ${expectedOwner}\n`);
+  console.log(`Expected owner / authority: ${expectedOwner}\n`);
 
   let verifiedCount = 0;
   let ownedCount = 0;
+  let authorityCount = 0;
+  const total = output.nfts.length;
   for (const nft of output.nfts) {
     const asset = await fetchDigitalAssetWithAssociatedToken(
       umi,
@@ -42,22 +44,25 @@ async function main() {
       collection.value.verified &&
       collection.value.key === expected;
     const isOwned = asset.token.amount === 1n;
+    const isAuthority = asset.metadata.updateAuthority === expectedOwner;
     if (isVerified) verifiedCount++;
     if (isOwned) ownedCount++;
+    if (isAuthority) authorityCount++;
     console.log(
       `${isVerified ? "✅" : "❌"} verified  ${
         isOwned ? "✅" : "❌"
-      } owned   ${asset.metadata.name.padEnd(24)} ${nft.mint}`
+      } owned  ${isAuthority ? "✅" : "❌"} authority  ${asset.metadata.name.padEnd(
+        24
+      )} ${nft.mint}`
     );
   }
 
   console.log(
-    `\n${verifiedCount}/${output.nfts.length} verified members · ` +
-      `${ownedCount}/${output.nfts.length} held by ${expectedOwner}.`
+    `\n${verifiedCount}/${total} verified members · ` +
+      `${ownedCount}/${total} held · ` +
+      `${authorityCount}/${total} controlled by ${expectedOwner}.`
   );
-  if (verifiedCount !== output.nfts.length || ownedCount !== output.nfts.length) {
-    process.exit(1);
-  }
+  if (verifiedCount !== total || ownedCount !== total) process.exit(1);
 }
 
 main().catch((err) => {

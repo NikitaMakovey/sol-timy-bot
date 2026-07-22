@@ -90,6 +90,28 @@ RECIPIENT_ADDRESS=YourPhantomAddressHere npm run seed
 
 Enable **Testnet Mode → Solana Devnet** in Phantom to see them.
 
+### Become the full owner of the collection
+
+There are **two** kinds of "ownership" for an NFT:
+
+- **Token owner** — the wallet that *holds* the NFT (set by `RECIPIENT_ADDRESS`).
+- **Update authority** — the wallet that *controls* the collection (can update
+  metadata, verify/unverify members). By default this stays the seed wallet.
+
+To make your wallet the true owner in **both** senses, transfer the update
+authority of the collection + every ball to it. The current authority (the seed
+wallet) signs the handoff, so **your private key is never required:**
+
+```bash
+# defaults to RECIPIENT_ADDRESS / the owner in collection-output.json,
+# or set NEW_AUTHORITY explicitly
+NEW_AUTHORITY=YourPhantomAddressHere npm run transfer-authority
+```
+
+After this, the seed wallet can no longer modify the NFTs — your wallet holds
+the tokens **and** controls the collection. `npm run inspect` then reports
+`✅ verified ✅ owned ✅ authority` for every item.
+
 ## Output
 
 After a successful run you'll get something like:
@@ -111,18 +133,18 @@ Explorer (devnet) links. View any address at
 This collection has been seeded once on Devnet as a reference. All six balls are
 verified members of the collection:
 
-Minted into wallet [`vsL94v4tW6cQsmnQsYRBQGGrAQYB3yoUDGzD747eQWg`](https://explorer.solana.com/address/vsL94v4tW6cQsmnQsYRBQGGrAQYB3yoUDGzD747eQWg?cluster=devnet):
+Minted into — and fully controlled by — wallet [`vsL94v4tW6cQsmnQsYRBQGGrAQYB3yoUDGzD747eQWg`](https://explorer.solana.com/address/vsL94v4tW6cQsmnQsYRBQGGrAQYB3yoUDGzD747eQWg?cluster=devnet) (both **token owner** and **update authority**):
 
-- **Collection `World Cup Party`:** [`3jbJqw2xtEgXnykq6rKhULSHsfsKp1ks2WWb7gFXvhr9`](https://explorer.solana.com/address/3jbJqw2xtEgXnykq6rKhULSHsfsKp1ks2WWb7gFXvhr9?cluster=devnet)
+- **Collection `World Cup Party`:** [`Bssa1xUhogZkfG6JAPmsrL6QBGD9mrJMnrodgbdD3PS`](https://explorer.solana.com/address/Bssa1xUhogZkfG6JAPmsrL6QBGD9mrJMnrodgbdD3PS?cluster=devnet)
 
 | # | Ball | Mint |
 |---|------|------|
-| 1 | Classic Telstar | [`5EtoVH1WXobFaL7Y9pNKxALv6cLRYMTEVgCT3zxe5cr7`](https://explorer.solana.com/address/5EtoVH1WXobFaL7Y9pNKxALv6cLRYMTEVgCT3zxe5cr7?cluster=devnet) |
-| 2 | Golden Trophy | [`7zz3xpoX6Fk4CU96SK6hSGxMjGiivobXo3fuiUiqMF6L`](https://explorer.solana.com/address/7zz3xpoX6Fk4CU96SK6hSGxMjGiivobXo3fuiUiqMF6L?cluster=devnet) |
-| 3 | Samba | [`4Zhxn9dn5fAbRpNxErZbEhszjWzk3avqAEbj5C9RUucE`](https://explorer.solana.com/address/4Zhxn9dn5fAbRpNxErZbEhszjWzk3avqAEbj5C9RUucE?cluster=devnet) |
-| 4 | Albiceleste | [`5AXGgorpHQMv9T3mWyDUFKeCnWJqKW3jzJjmk3Ba5hjH`](https://explorer.solana.com/address/5AXGgorpHQMv9T3mWyDUFKeCnWJqKW3jzJjmk3Ba5hjH?cluster=devnet) |
-| 5 | Neon Disco | [`F5rFRUq7wqKb3HcvQ8bnUNssuZuZyUnWg9sA7z3iMG92`](https://explorer.solana.com/address/F5rFRUq7wqKb3HcvQ8bnUNssuZuZyUnWg9sA7z3iMG92?cluster=devnet) |
-| 6 | Fireball | [`BowXmVXfVbMWsCbs3MugAFkaphhZxTYREUxow8zk9f8A`](https://explorer.solana.com/address/BowXmVXfVbMWsCbs3MugAFkaphhZxTYREUxow8zk9f8A?cluster=devnet) |
+| 1 | Classic Telstar | [`3UZjmtUfx12YJXS4NdCY2F9ERFtfRbggqovYdFzVRkM9`](https://explorer.solana.com/address/3UZjmtUfx12YJXS4NdCY2F9ERFtfRbggqovYdFzVRkM9?cluster=devnet) |
+| 2 | Golden Trophy | [`2sGKkGLgUhhAEPizEALQT3Y2ggGNfgaKFu8ixr8hfAyB`](https://explorer.solana.com/address/2sGKkGLgUhhAEPizEALQT3Y2ggGNfgaKFu8ixr8hfAyB?cluster=devnet) |
+| 3 | Samba | [`BSJbMDJiq6ZK4ZvgaSBVhemvK5HN7hfzo49W9pjipLgw`](https://explorer.solana.com/address/BSJbMDJiq6ZK4ZvgaSBVhemvK5HN7hfzo49W9pjipLgw?cluster=devnet) |
+| 4 | Albiceleste | [`8LrHzFQJBXEDSwiynXheq9p6Vp2Y2BHwvqcyDX5m8AQz`](https://explorer.solana.com/address/8LrHzFQJBXEDSwiynXheq9p6Vp2Y2BHwvqcyDX5m8AQz?cluster=devnet) |
+| 5 | Neon Disco | [`53nWUyCReyLjZs1MRNEig7tS3AFUXoTd2Q8wdt2jhoJK`](https://explorer.solana.com/address/53nWUyCReyLjZs1MRNEig7tS3AFUXoTd2Q8wdt2jhoJK?cluster=devnet) |
+| 6 | Fireball | [`5xbgY379ZLTkoACAuwkDfFBitfdw5EDWJ4NkMyCeoKMH`](https://explorer.solana.com/address/5xbgY379ZLTkoACAuwkDfFBitfdw5EDWJ4NkMyCeoKMH?cluster=devnet) |
 
 Re-running `npm run seed` creates a fresh, independent collection with new mints.
 
@@ -171,7 +193,8 @@ world-cup-party-nft/
 │  ├─ keygen.ts            # create/inspect the throwaway devnet wallet
 │  ├─ airdrop.ts           # top up the wallet with devnet SOL
 │  ├─ seed-collection.ts   # main: upload + create collection + mint + verify
-│  └─ inspect.ts           # confirm on-chain collection membership
+│  ├─ transfer-authority.ts # hand the collection's update authority to a wallet
+│  └─ inspect.ts           # confirm membership, ownership, and authority
 ├─ .env.example
 └─ package.json
 ```

@@ -143,3 +143,29 @@ export async function ensureBalance(
 export function explorerAddress(address: string): string {
   return `https://explorer.solana.com/address/${address}?cluster=devnet`;
 }
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Public Devnet RPC is load-balanced across nodes with inconsistent state, so a
+ * transaction that depends on a freshly created/updated account can transiently
+ * fail with propagation errors. Retry with backoff to wait the cluster out.
+ */
+export async function withRetry<T>(
+  label: string,
+  fn: () => Promise<T>,
+  attempts = 6
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`  ${label}: attempt ${attempt}/${attempts} failed (${msg})`);
+      if (attempt < attempts) await sleep(3000 * attempt);
+    }
+  }
+  throw lastErr;
+}

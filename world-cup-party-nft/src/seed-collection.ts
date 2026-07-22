@@ -29,38 +29,13 @@ import {
   loadKeypair,
   makeUmi,
   toGatewayUri,
+  withRetry,
   RECIPIENT_ADDRESS,
 } from "./lib.js";
 
 const IMAGES_DIR = join(PROJECT_ROOT, "assets", "images");
 const OUTPUT_FILE = join(PROJECT_ROOT, "collection-output.json");
 const SELLER_FEE = percentAmount(SELLER_FEE_BASIS_POINTS / 100, 2);
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/**
- * Public Devnet RPC is load-balanced across nodes with inconsistent state, so
- * a transaction that depends on a freshly created account can transiently fail
- * with propagation errors. Retry with backoff to wait the cluster out.
- */
-async function withRetry<T>(
-  label: string,
-  fn: () => Promise<T>,
-  attempts = 6
-): Promise<T> {
-  let lastErr: unknown;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      return await fn();
-    } catch (err) {
-      lastErr = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn(`  ${label}: attempt ${attempt}/${attempts} failed (${msg})`);
-      if (attempt < attempts) await sleep(3000 * attempt);
-    }
-  }
-  throw lastErr;
-}
 
 /** Upload a local PNG once, caching by filename so shared art isn't re-uploaded. */
 function makeImageUploader(umi: Umi) {
