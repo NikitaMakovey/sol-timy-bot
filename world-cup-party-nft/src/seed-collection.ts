@@ -4,6 +4,7 @@ import {
   createGenericFile,
   generateSigner,
   percentAmount,
+  publicKey,
   some,
   type Umi,
 } from "@metaplex-foundation/umi";
@@ -28,37 +29,13 @@ import {
   loadKeypair,
   makeUmi,
   toGatewayUri,
+  withRetry,
+  RECIPIENT_ADDRESS,
 } from "./lib.js";
 
 const IMAGES_DIR = join(PROJECT_ROOT, "assets", "images");
 const OUTPUT_FILE = join(PROJECT_ROOT, "collection-output.json");
 const SELLER_FEE = percentAmount(SELLER_FEE_BASIS_POINTS / 100, 2);
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/**
- * Public Devnet RPC is load-balanced across nodes with inconsistent state, so
- * a transaction that depends on a freshly created account can transiently fail
- * with propagation errors. Retry with backoff to wait the cluster out.
- */
-async function withRetry<T>(
-  label: string,
-  fn: () => Promise<T>,
-  attempts = 6
-): Promise<T> {
-  let lastErr: unknown;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      return await fn();
-    } catch (err) {
-      lastErr = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn(`  ${label}: attempt ${attempt}/${attempts} failed (${msg})`);
-      if (attempt < attempts) await sleep(3000 * attempt);
-    }
-  }
-  throw lastErr;
-}
 
 /** Upload a local PNG once, caching by filename so shared art isn't re-uploaded. */
 function makeImageUploader(umi: Umi) {
@@ -128,6 +105,15 @@ async function main() {
   const umi = makeUmi(keypair);
   console.log("Authority wallet:", keypair.publicKey.toBase58());
 
+  // If a recipient is configured, mint every NFT directly into that wallet.
+  const tokenOwner = RECIPIENT_ADDRESS
+    ? publicKey(RECIPIENT_ADDRESS)
+    : undefined;
+  console.log(
+    "NFT owner:",
+    tokenOwner ? `${tokenOwner} (recipient)` : "authority wallet (self)"
+  );
+
   const balance = await ensureBalance(keypair.publicKey, 0.5);
   console.log(`Balance: ${balance.toFixed(3)} SOL\n`);
   if (balance <= 0) {
@@ -157,6 +143,7 @@ async function main() {
       uri: collectionMetadataUri,
       sellerFeeBasisPoints: SELLER_FEE,
       isCollection: true,
+      ...(tokenOwner ? { tokenOwner } : {}),
     }).sendAndConfirm(umi, { confirm: { commitment: "finalized" } })
   );
   console.log(
@@ -188,6 +175,7 @@ async function main() {
         uri: metadataUri,
         sellerFeeBasisPoints: SELLER_FEE,
         collection: some({ key: collectionMint.publicKey, verified: false }),
+        ...(tokenOwner ? { tokenOwner } : {}),
       }).sendAndConfirm(umi)
     );
 
@@ -215,6 +203,7 @@ async function main() {
     network: "devnet",
     createdAt: new Date().toISOString(),
     authority: keypair.publicKey.toBase58(),
+    owner: tokenOwner ? tokenOwner.toString() : keypair.publicKey.toBase58(),
     collection: {
       name: COLLECTION.name,
       symbol: SYMBOL,
@@ -230,6 +219,7 @@ async function main() {
   console.log("\n=== Done ===");
   console.log(`Collection address: ${collectionMint.publicKey}`);
   console.log(`Minted ${minted.length} soccer-ball NFTs.`);
+  console.log(`Owned by: ${output.owner}`);
   console.log(`Details written to ${OUTPUT_FILE}`);
   console.log(
     "\nUse this collection address as a demo 'World Cup Party' event collection."
