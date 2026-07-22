@@ -1,0 +1,89 @@
+// sol-timy off-chain data. Ownership truth lives on-chain; this DB stores event
+// content, orders, and the check-in log (spec §5). SQLite for the hackathon —
+// swap the datasource to postgres for production without model changes.
+// NOTE: sellMode/status/Order.status are strings (SQLite has no enums);
+// valid values are enforced in route handlers.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  wallet      String   @id
+  displayName String?
+  avatarUrl   String?
+  bio         String?
+  contact     String?
+  createdAt   DateTime @default(now())
+
+  events  Event[]
+  orders  Order[]
+  tickets Ticket[]
+}
+
+model Event {
+  id                String   @id @default(cuid())
+  hostWallet        String
+  host              User     @relation(fields: [hostWallet], references: [wallet])
+  title             String
+  description       String
+  bannerUrl         String?
+  startAt           DateTime
+  durationMinutes   Int
+  locationName      String
+  locationAddress   String
+  lat               Float?
+  lng               Float?
+  priceLamports     BigInt   @default(0)
+  payoutWallet      String
+  collectionAddress String
+  collectionName    String? // cached at creation so the feed doesn't hit the chain
+  sellMode          String   @default("treasury") // treasury | host_signed
+  status            String   @default("published") // draft | published | ended
+  createdAt         DateTime @default(now())
+
+  orders  Order[]
+  tickets Ticket[]
+
+  @@index([status, startAt])
+  @@index([hostWallet])
+}
+
+model Order {
+  id            String    @id @default(cuid())
+  eventId       String
+  event         Event     @relation(fields: [eventId], references: [id])
+  buyerWallet   String
+  buyer         User      @relation(fields: [buyerWallet], references: [wallet])
+  status        String // pending | paid | fulfilled | refund_due | failed
+  priceLamports BigInt
+  paymentSig    String?   @unique
+  transferSig   String?
+  nftMint       String? // the asset reserved for / delivered by this order
+  failReason    String?
+  createdAt     DateTime  @default(now())
+  closedAt      DateTime?
+
+  @@index([eventId, status])
+  @@index([buyerWallet])
+}
+
+model Ticket {
+  id          String    @id @default(cuid())
+  eventId     String
+  event       Event     @relation(fields: [eventId], references: [id])
+  wallet      String
+  holder      User      @relation(fields: [wallet], references: [wallet])
+  nftMint     String    @unique
+  acquiredAt  DateTime  @default(now())
+  checkedInAt DateTime?
+  checkedInBy String?
+
+  @@index([eventId])
+  @@index([wallet])
+}

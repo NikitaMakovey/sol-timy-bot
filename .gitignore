@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+*.local
+.DS_Store
+
+# runtime data
+server/uploads/
+server/prisma/dev.db*
+server/.keys/
+server/seed-output.json
+
+# logs
+*.log

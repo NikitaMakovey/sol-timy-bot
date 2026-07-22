@@ -1,0 +1,14 @@
+# Keep the Docker build context small and free of secrets/artifacts.
+**/node_modules
+**/dist
+**/.git
+**/.DS_Store
+**/*.log
+
+# secrets & runtime data (mounted at runtime instead)
+**/.env
+**/*.local
+server/.keys
+server/uploads
+server/prisma/dev.db*
+server/seed-output.json
