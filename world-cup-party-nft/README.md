@@ -58,7 +58,33 @@ npm run seed
 
 # 4. (optional) Confirm every NFT is a verified member of the collection
 npm run inspect
+
+# 5. Deposit the collection's NFTs into the SolTimy treasury so the app can
+#    sell them as tickets (transfers only — the platform never mints).
+npm run deposit
 ```
+
+### Depositing tickets into the SolTimy treasury
+
+The events app sells `treasury`-mode tickets by transferring NFTs **out of the
+treasury wallet**, so the collection's NFTs must live there first. `npm run
+deposit` transfers every NFT the source wallet holds that is a *verified member*
+of the target collection into the treasury:
+
+```bash
+# Defaults: the "World Cup Party" collection → the treasury from
+# ../server/.keys/treasury.json. The source wallet is loaded exactly like the
+# other scripts (WALLET_SECRET_KEY env var, or .wallet.json).
+npm run deposit
+
+npm run deposit -- --dry-run                # list what WOULD move, send nothing
+npm run deposit -- --collection <mint>      # a different collection
+npm run deposit -- --to <treasury_pubkey>   # a different destination wallet
+```
+
+It scans the source wallet over a plain RPC (no DAS key required) and skips
+anything that isn't a verified member of the collection. After it runs, the
+NFTs show up as live inventory on the event's host dashboard.
 
 The seed script will:
 

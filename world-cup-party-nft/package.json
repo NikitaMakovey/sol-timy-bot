@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "seed": "tsx src/seed-collection.ts",
+    "deposit": "tsx src/deposit-to-treasury.ts",
     "inspect": "tsx src/inspect.ts",
     "keygen": "tsx src/keygen.ts",
     "airdrop": "tsx src/airdrop.ts",

@@ -16,5 +16,7 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // Allow access via ngrok tunnels (hostname changes each session on the free tier).
+    allowedHosts: [".ngrok-free.app", ".ngrok.io", ".ngrok.app"],
   },
 });

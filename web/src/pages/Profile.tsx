@@ -39,10 +39,15 @@ export function ProfilePage() {
   const onSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
+    const displayName = String(f.get("displayName") ?? "").trim();
+    if (!displayName) {
+      toast.error("Display name is required");
+      return;
+    }
     setSaving(true);
     try {
       await api<{ user: User }>("PATCH", "/me", {
-        displayName: f.get("displayName"),
+        displayName,
         avatarUrl,
         bio: f.get("bio"),
         contact: f.get("contact"),
@@ -96,6 +101,7 @@ export function ProfilePage() {
               <Input
                 id="displayName"
                 name="displayName"
+                required
                 defaultValue={user?.displayName ?? ""}
                 placeholder="Ana from Lisbon"
                 maxLength={64}
@@ -103,12 +109,12 @@ export function ProfilePage() {
             </FieldGroup>
 
             <FieldGroup>
-              <Label htmlFor="bio">Bio</Label>
+              <Label htmlFor="bio">Bio (optional)</Label>
               <Textarea id="bio" name="bio" defaultValue={user?.bio ?? ""} placeholder="A line about you" />
             </FieldGroup>
 
             <FieldGroup>
-              <Label htmlFor="contact">Contact (shown to hosts)</Label>
+              <Label htmlFor="contact">Contact (optional, shown to hosts)</Label>
               <Input
                 id="contact"
                 name="contact"
