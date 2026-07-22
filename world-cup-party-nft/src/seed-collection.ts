@@ -27,6 +27,7 @@ import {
   explorerAddress,
   loadKeypair,
   makeUmi,
+  toGatewayUri,
 } from "./lib.js";
 
 const IMAGES_DIR = join(PROJECT_ROOT, "assets", "images");
@@ -71,8 +72,9 @@ function makeImageUploader(umi: Umi) {
           contentType: "image/png",
         });
         const [uri] = await umi.uploader.upload([file]);
-        console.log(`  uploaded image ${fileName} -> ${uri}`);
-        return uri;
+        const gatewayUri = toGatewayUri(uri);
+        console.log(`  uploaded image ${fileName} -> ${gatewayUri}`);
+        return gatewayUri;
       })();
       cache.set(fileName, pending);
     }
@@ -84,7 +86,7 @@ async function uploadCollectionMetadata(
   umi: Umi,
   imageUri: string
 ): Promise<string> {
-  return umi.uploader.uploadJson({
+  const uri = await umi.uploader.uploadJson({
     name: COLLECTION.name,
     symbol: SYMBOL,
     description: COLLECTION.description,
@@ -95,6 +97,7 @@ async function uploadCollectionMetadata(
       category: "image",
     },
   });
+  return toGatewayUri(uri);
 }
 
 async function uploadBallMetadata(
@@ -102,7 +105,7 @@ async function uploadBallMetadata(
   ball: BallDefinition,
   imageUri: string
 ): Promise<string> {
-  return umi.uploader.uploadJson({
+  const uri = await umi.uploader.uploadJson({
     name: ball.name,
     symbol: SYMBOL,
     description: ball.description,
@@ -114,6 +117,7 @@ async function uploadBallMetadata(
       category: "image",
     },
   });
+  return toGatewayUri(uri);
 }
 
 async function main() {
