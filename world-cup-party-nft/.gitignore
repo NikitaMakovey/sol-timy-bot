@@ -1,0 +1,10 @@
+node_modules/
+dist/
+
+# Local secrets — never commit a keypair
+.env
+.wallet.json
+*.keypair.json
+
+# Generated at runtime by the seed script
+collection-output.json
