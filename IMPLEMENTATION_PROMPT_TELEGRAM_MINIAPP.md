@@ -19,18 +19,49 @@ Verified July 2026. **No custom native code and no "Telegram wallet clone" is re
 
 ### 0.1 Telegram Mini App UI kit (the "Wallet UI" native shell)
 
+**Reference UI kit (design source of truth):** the **Telegram UI Kit** produced under TON
+Foundation grant [`ton-society/grants-and-bounties#363`](https://github.com/ton-society/grants-and-bounties/issues/363)
+by **Xelene Studio** — a comprehensive, adaptive Figma library built on the Telegram design
+system (iOS · Android · Desktop · Web), with dark mode and Telegram custom-theme tokens.
+Use its component catalog, sizing/spacing, color palettes, typography, and states as the
+**design spec** for every screen in this app.
+
+> **Design → code mapping:** the Figma kit from #363 has an **official React
+> implementation** — **`@telegram-apps/telegram-ui`** (published by the same
+> `telegram-mini-apps-dev` / Xelene Studio team; the sibling engineering grant is
+> `#364 "UI Components Library for Telegram Mini Apps"`). So the referenced UI kit and the
+> package we install are the **same design system** in Figma and in code. Build against the
+> Figma kit for visuals, ship with `@telegram-apps/telegram-ui` for the components.
+
 | Need | Package | Notes |
 |---|---|---|
-| **Telegram-native UI kit** | **`@telegram-apps/telegram-ui`** | Official React component library that renders in Telegram's own look & feel (iOS HIG + Material). Ships `AppRoot`, `Button`, `List`, `Section`, `Cell`, `Placeholder`, `Modal`, `FixedLayout`, `Input`, `Tabbar`, `Banner`, etc. Auto-adapts to the active Telegram color scheme. Peer deps: `react`/`react-dom` `^18.2`. Current line: `2.1.x`. Install: `npm i @telegram-apps/telegram-ui` and import `@telegram-apps/telegram-ui/dist/styles.css`, then wrap the app in `<AppRoot>`. |
+| **Telegram-native UI kit** | **`@telegram-apps/telegram-ui`** | React implementation of the #363 Figma kit. Renders in Telegram's own look & feel (iOS HIG + Material). Ships `AppRoot`, `Button`, `List`, `Section`, `Cell`, `Placeholder`, `Modal`, `FixedLayout`, `Input`, `Tabbar`, `Banner`, etc. Auto-adapts to the active Telegram color scheme. Peer deps: `react`/`react-dom` `^18.2`. Current line: `2.1.x`. Install: `npm i @telegram-apps/telegram-ui` and import `@telegram-apps/telegram-ui/dist/styles.css`, then wrap the app in `<AppRoot>`. |
 | **Icons** | `lucide-react` (already in Iteration 1) | Keep; `telegram-ui` also bundles its own icon set. |
 
-> **Design decision:** `@telegram-apps/telegram-ui` **is** the "Wallet UI" layer — it gives
-> the app the same native chrome users see in Telegram's built-in Wallet and other Mini
-> Apps. We keep our Iteration-1 shadcn/Tailwind screens but **re-skin the app chrome**
-> (headers, lists, sheets, buttons, tab bar) with `telegram-ui`, and drive **all** colors
-> from Telegram theme params (see §3). Rule of thumb: `telegram-ui` for navigation/list/
-> sheet/button chrome; shadcn+Tailwind for bespoke pieces (event cards, QR, scanner). Do
-> not ship two clashing visual languages — pick `telegram-ui` tokens as the source of truth.
+**Component catalog to draw from (from the #363 spec — build screens out of these):**
+- *Layout:* `AspectRatio`, `Center`, `Container`, `Group`, `Space`, `Stack`, `Tabbar`, `TabbarItem`, `FixedLayout`, `HorizontalScroll`
+- *Form:* `Button`, `Input`, `TextInput`, `Textarea`, `Checkbox`, `Radio`, `Switch`, `Slider`, `Chip`, `Select`, `MultiSelect`, `Autocomplete`, `PinInput`, `FileInput`, `DatePicker`, `Rating`, `Fieldset`
+- *Navigation:* `Link`, `Breadcrumbs`, `Pagination`, `Steps`, `Tabs`
+- *Feedback:* `Loader`, `Snackbar`, `Progress`, `Skeleton`
+- *Overlays:* `Affix`, `Tooltip`, `Modal`, `Popover`
+- *Data display:* `Accordion`, `Avatar`, `Badge`, `Card`, `Image`, `Spoiler`, `Timeline`, `UsersStack`
+- *Typography:* `Blockquote`, `Code`, `List`, `Text`, `Title`
+- *Misc:* `Box`, `Divider`
+
+**Underlying design references cited by #363** (for tokens/patterns when a component is
+missing): Telegram [Android](https://www.figma.com/community/file/1248594479379883056/telegram-android-ui-kit)
+and [iOS](https://www.figma.com/community/file/1248591742072330278/telegram-ios-ui-kit)
+Figma UI kits, [WeUI](https://weui.io/), [VKUI](https://vkcom.github.io/VKUI/), and
+[Mantine](https://mantine.dev/).
+
+> **Design decision:** the #363 Telegram UI Kit (via `@telegram-apps/telegram-ui`) **is** the
+> "Wallet UI" layer — it gives the app the same native chrome users see in Telegram's
+> built-in Wallet and other Mini Apps. Prefer these components for **all** app chrome
+> (headers, lists, sheets, buttons, tab bar, form inputs, feedback, overlays) and drive
+> **all** colors from Telegram theme params (see §3). Fall back to Iteration-1 shadcn/Tailwind
+> only for bespoke pieces the kit doesn't cover (event banner cards, ticket QR, camera
+> scanner), styled with the same Telegram tokens. Do not ship two clashing visual
+> languages — the #363 kit's tokens are the single source of truth.
 
 ### 0.2 Telegram Mini App SDK (lifecycle + platform features)
 
@@ -57,7 +88,8 @@ wallets give us Solana signing inside the extension-less Telegram webview with a
 themeable modal — so we keep one wallet stack across web and Telegram. (TON Connect is only
 relevant if we ever issue TON assets; out of scope.)
 
-**Net:** UI kit = `@telegram-apps/telegram-ui`; platform SDK = `@telegram-apps/sdk-react`
+**Net:** UI kit = the TON grant **#363 Telegram UI Kit** shipped as `@telegram-apps/telegram-ui`;
+platform SDK = `@telegram-apps/sdk-react`
 (+ `@telegram-apps/init-data-node` on the backend); wallet UI = `@phantom/react-sdk`
 embedded providers. All maintained, all React 18 compatible, all installable today.
 
@@ -205,11 +237,22 @@ Everything else (`Event`, `Order`, `Ticket`) is unchanged. Ownership truth stays
 
 ## 7. Screens (reskinned, same set as Iteration 1 §10)
 
-Same screens, wrapped in `telegram-ui` chrome + Telegram nav:
-Auth/Connect (+first-run profile) · Event feed · Event detail · Create/edit event · Host
-dashboard · My tickets (ticket card + rotating QR) · Scanner · Profile. Use `AppRoot`,
-`List`/`Section`/`Cell` for lists, `Modal`/sheets for dialogs, `Tabbar` for bottom nav,
-`Button`/MainButton for CTAs, `Placeholder` for empty/loading/error states.
+Same screens, wrapped in the **#363 Telegram UI Kit** chrome (`@telegram-apps/telegram-ui`)
++ Telegram nav, styled to the #363 Figma spec (sizing, spacing, palette, typography,
+states): Auth/Connect (+first-run profile) · Event feed · Event detail · Create/edit event ·
+Host dashboard · My tickets (ticket card + rotating QR) · Scanner · Profile.
+
+Component mapping (all from the #363 catalog):
+- Shell/nav: `AppRoot`, `Tabbar`/`TabbarItem` (bottom nav), `FixedLayout` (sticky CTAs),
+  Telegram Back/Main buttons.
+- Lists & content: `List`/`Section`/`Cell`, `Card`, `Avatar`, `Badge`, `UsersStack`
+  (participant list), `Spoiler` (gated content teaser), `Timeline` (event schedule),
+  `Image`/`AspectRatio` (banner).
+- Forms (create/edit event, profile): `Input`/`TextInput`, `Textarea`, `DatePicker`,
+  `Select`, `Switch`, `Chip`, `FileInput` (banner upload), `Button`.
+- Overlays & feedback: `Modal`/`Popover` (dialogs, wallet sheet), `Snackbar` (toasts),
+  `Loader`/`Skeleton`/`Progress` (loading), `Placeholder` (empty/error), `Tooltip`.
+- Typography: `Title`, `Text`, `Blockquote`, `Code`.
 
 ---
 
