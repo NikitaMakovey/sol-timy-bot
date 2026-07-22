@@ -99,18 +99,52 @@ Explorer (devnet) links. View any address at
 This collection has been seeded once on Devnet as a reference. All six balls are
 verified members of the collection:
 
-- **Collection `World Cup Party`:** [`463mqN9MUhXMzroNESMQnHLnACz6UYM4cwWb5u6bRPje`](https://explorer.solana.com/address/463mqN9MUhXMzroNESMQnHLnACz6UYM4cwWb5u6bRPje?cluster=devnet)
+- **Collection `World Cup Party`:** [`DUsRBh3KfQcgcL1GcYaCWVYeabpR5gMdayshF3wwmB3e`](https://explorer.solana.com/address/DUsRBh3KfQcgcL1GcYaCWVYeabpR5gMdayshF3wwmB3e?cluster=devnet)
 
 | # | Ball | Mint |
 |---|------|------|
-| 1 | Classic Telstar | [`EbAKRAjzu2fGJqPUTG9Ge7HbEFg4Y8diYUYkXL2bgnjz`](https://explorer.solana.com/address/EbAKRAjzu2fGJqPUTG9Ge7HbEFg4Y8diYUYkXL2bgnjz?cluster=devnet) |
-| 2 | Golden Trophy | [`E4ZyTURqjWN3N9j3wE3FM6gnrWzG2319bECkVaCEfJru`](https://explorer.solana.com/address/E4ZyTURqjWN3N9j3wE3FM6gnrWzG2319bECkVaCEfJru?cluster=devnet) |
-| 3 | Samba | [`HojUmBwYyfkEZbNHxVK7B9mViFB7Gd1yrtHWWDFuz6xV`](https://explorer.solana.com/address/HojUmBwYyfkEZbNHxVK7B9mViFB7Gd1yrtHWWDFuz6xV?cluster=devnet) |
-| 4 | Albiceleste | [`8QiqvYzpuaVbriyqif3i1zueRRjaLsXY9Bobx27AFssB`](https://explorer.solana.com/address/8QiqvYzpuaVbriyqif3i1zueRRjaLsXY9Bobx27AFssB?cluster=devnet) |
-| 5 | Neon Disco | [`ERJaaVariG7iYfGB9fEaJWKsa9rcEcdkKxGAi1cy79UN`](https://explorer.solana.com/address/ERJaaVariG7iYfGB9fEaJWKsa9rcEcdkKxGAi1cy79UN?cluster=devnet) |
-| 6 | Fireball | [`EW28w3NnncHiH9KAhVp9ECcrN5B3Ntr1nbkmXuQtgHQN`](https://explorer.solana.com/address/EW28w3NnncHiH9KAhVp9ECcrN5B3Ntr1nbkmXuQtgHQN?cluster=devnet) |
+| 1 | Classic Telstar | [`EnJu67XtXmcz19PWdET9FHW5rW1jT46ebBkJ6Ati3jcp`](https://explorer.solana.com/address/EnJu67XtXmcz19PWdET9FHW5rW1jT46ebBkJ6Ati3jcp?cluster=devnet) |
+| 2 | Golden Trophy | [`AuaqhWzUKuo1HsqjpzZEQZ5R9anu8FPBiz9EqvWSrptR`](https://explorer.solana.com/address/AuaqhWzUKuo1HsqjpzZEQZ5R9anu8FPBiz9EqvWSrptR?cluster=devnet) |
+| 3 | Samba | [`6vZQeBqkSGqAunZYzmmB9LFuiXghbq2CY2UaSpUbGMhr`](https://explorer.solana.com/address/6vZQeBqkSGqAunZYzmmB9LFuiXghbq2CY2UaSpUbGMhr?cluster=devnet) |
+| 4 | Albiceleste | [`GWoGKHtu4CVNWQaQA6dWyc5XS1MzSS4r6mbS9jCb9u7w`](https://explorer.solana.com/address/GWoGKHtu4CVNWQaQA6dWyc5XS1MzSS4r6mbS9jCb9u7w?cluster=devnet) |
+| 5 | Neon Disco | [`H1GiM2cpYFBpxxR96JwzNWQP4kCadpycdfBK49s6ZmMK`](https://explorer.solana.com/address/H1GiM2cpYFBpxxR96JwzNWQP4kCadpycdfBK49s6ZmMK?cluster=devnet) |
+| 6 | Fireball | [`FZr3eaVejRbbpmEausMtTHDipRfxHm1cMLkYgMgYpAER`](https://explorer.solana.com/address/FZr3eaVejRbbpmEausMtTHDipRfxHm1cMLkYgMgYpAER?cluster=devnet) |
 
 Re-running `npm run seed` creates a fresh, independent collection with new mints.
+
+## Viewing the NFTs (with images)
+
+These are **Devnet** NFTs, so the big marketplaces won't show them:
+
+- **Magic Eden / Tensor — no.** They index **mainnet** only; devnet NFTs never
+  appear there. This is expected for a test collection.
+
+Use a devnet-aware viewer instead:
+
+1. **Phantom wallet (most market-like).** Turn on **Settings → Developer
+   Settings → Testnet Mode → Solana Devnet**. Any ball held by that wallet shows
+   in the **Collectibles** tab with its image. Either import the seed wallet
+   (`.wallet.json`) or transfer a ball to your own wallet.
+2. **Solana Explorer:** open `https://explorer.solana.com/address/<MINT>?cluster=devnet`
+   → the **Metadata** tab renders the JSON and image.
+3. **Solscan:** `https://solscan.io/token/<MINT>?cluster=devnet`.
+4. **The raw image:** open the `imageUri` from `collection-output.json` in a
+   browser.
+
+### Important: image/metadata hosting gateway
+
+Uploads go to the Irys **devnet** node. The Umi uploader returns
+`https://arweave.net/<id>` URLs, but **arweave.net does not serve Irys _devnet_
+uploads** — only `https://devnet.irys.xyz/<id>` does. The seed script therefore
+rewrites all image + metadata URLs to the devnet gateway (`toGatewayUri` in
+`src/lib.ts`) so they render in Explorer and wallets.
+
+⚠️ **Devnet Irys storage is temporary** (it is purged periodically), so these
+test images are not permanent. For a permanent test collection whose images
+never disappear, point `IRYS_ADDRESS` at the Irys **mainnet** node
+(`https://node1.irys.xyz`) — that funds uploads with a small amount of real SOL
+and yields permanent `arweave.net` URLs. The script auto-detects the gateway
+from `IRYS_ADDRESS`, so no code change is needed.
 
 ## Project layout
 

@@ -30,6 +30,24 @@ export const IRYS_ADDRESS =
   process.env.IRYS_ADDRESS || "https://devnet.irys.xyz";
 
 /**
+ * Gateway used to *read back* uploaded files. The Umi Irys uploader returns
+ * `https://arweave.net/<id>` URLs, but the permanent arweave.net gateway does
+ * NOT serve Irys **devnet** uploads — only the devnet gateway does. So for
+ * devnet we rewrite URLs to that gateway; for a mainnet Irys node the returned
+ * arweave.net URL is already correct and permanent.
+ */
+export const IRYS_GATEWAY = IRYS_ADDRESS.includes("devnet")
+  ? "https://devnet.irys.xyz"
+  : "https://arweave.net";
+
+/** Rewrite an uploader-returned URI so it resolves on the correct gateway. */
+export function toGatewayUri(uri: string): string {
+  const id = uri.split("/").pop();
+  if (!id) return uri;
+  return `${IRYS_GATEWAY}/${id}`;
+}
+
+/**
  * Parse a secret key that is either a base58 string or a JSON number array
  * (the format produced by `solana-keygen`).
  */
