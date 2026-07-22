@@ -1,12 +1,14 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { publicKey } from "@metaplex-foundation/umi";
-import { fetchDigitalAsset } from "@metaplex-foundation/mpl-token-metadata";
+import { fetchDigitalAssetWithAssociatedToken } from "@metaplex-foundation/mpl-token-metadata";
 import { PROJECT_ROOT, loadKeypair, makeUmi } from "./lib.js";
 
 const OUTPUT_FILE = join(PROJECT_ROOT, "collection-output.json");
 
 interface Output {
+  owner?: string;
+  authority: string;
   collection: { name: string; mint: string };
   nfts: { name: string; mint: string }[];
 }
@@ -22,26 +24,40 @@ async function main() {
 
   const umi = makeUmi(loadKeypair());
   const expected = output.collection.mint;
-  console.log(`Collection: ${output.collection.name} (${expected})\n`);
+  const expectedOwner = output.owner ?? output.authority;
+  console.log(`Collection: ${output.collection.name} (${expected})`);
+  console.log(`Expected owner: ${expectedOwner}\n`);
 
   let verifiedCount = 0;
+  let ownedCount = 0;
   for (const nft of output.nfts) {
-    const asset = await fetchDigitalAsset(umi, publicKey(nft.mint));
+    const asset = await fetchDigitalAssetWithAssociatedToken(
+      umi,
+      publicKey(nft.mint),
+      publicKey(expectedOwner)
+    );
     const collection = asset.metadata.collection;
     const isVerified =
       collection.__option === "Some" &&
       collection.value.verified &&
       collection.value.key === expected;
+    const isOwned = asset.token.amount === 1n;
     if (isVerified) verifiedCount++;
+    if (isOwned) ownedCount++;
     console.log(
-      `${isVerified ? "✅" : "❌"} ${asset.metadata.name.padEnd(24)} ${nft.mint}`
+      `${isVerified ? "✅" : "❌"} verified  ${
+        isOwned ? "✅" : "❌"
+      } owned   ${asset.metadata.name.padEnd(24)} ${nft.mint}`
     );
   }
 
   console.log(
-    `\n${verifiedCount}/${output.nfts.length} NFTs are verified members of the collection.`
+    `\n${verifiedCount}/${output.nfts.length} verified members · ` +
+      `${ownedCount}/${output.nfts.length} held by ${expectedOwner}.`
   );
-  if (verifiedCount !== output.nfts.length) process.exit(1);
+  if (verifiedCount !== output.nfts.length || ownedCount !== output.nfts.length) {
+    process.exit(1);
+  }
 }
 
 main().catch((err) => {

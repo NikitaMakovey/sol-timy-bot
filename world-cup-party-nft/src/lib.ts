@@ -30,6 +30,14 @@ export const IRYS_ADDRESS =
   process.env.IRYS_ADDRESS || "https://devnet.irys.xyz";
 
 /**
+ * Optional recipient wallet. When set, every NFT (collection + balls) is minted
+ * directly INTO this wallet (as token owner) so it shows up in that person's
+ * Phantom. The seed wallet stays the fee-payer and update authority — no
+ * private key from the recipient is ever needed.
+ */
+export const RECIPIENT_ADDRESS = (process.env.RECIPIENT_ADDRESS || "").trim();
+
+/**
  * Gateway used to *read back* uploaded files. The Umi Irys uploader returns
  * `https://arweave.net/<id>` URLs, but the permanent arweave.net gateway does
  * NOT serve Irys **devnet** uploads — only the devnet gateway does. So for

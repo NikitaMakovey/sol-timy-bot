@@ -78,6 +78,18 @@ Instead of `npm run keygen`, set a secret key in `.env`:
 WALLET_SECRET_KEY=your_devnet_secret_key
 ```
 
+### Mint directly into your Phantom wallet
+
+Set `RECIPIENT_ADDRESS` and the NFTs are minted straight into that wallet, so
+they appear in its **Collectibles** tab. The seed wallet still pays fees and is
+the update authority — **the recipient's private key is never required.**
+
+```bash
+RECIPIENT_ADDRESS=YourPhantomAddressHere npm run seed
+```
+
+Enable **Testnet Mode → Solana Devnet** in Phantom to see them.
+
 ## Output
 
 After a successful run you'll get something like:
@@ -99,16 +111,18 @@ Explorer (devnet) links. View any address at
 This collection has been seeded once on Devnet as a reference. All six balls are
 verified members of the collection:
 
-- **Collection `World Cup Party`:** [`DUsRBh3KfQcgcL1GcYaCWVYeabpR5gMdayshF3wwmB3e`](https://explorer.solana.com/address/DUsRBh3KfQcgcL1GcYaCWVYeabpR5gMdayshF3wwmB3e?cluster=devnet)
+Minted into wallet [`vsL94v4tW6cQsmnQsYRBQGGrAQYB3yoUDGzD747eQWg`](https://explorer.solana.com/address/vsL94v4tW6cQsmnQsYRBQGGrAQYB3yoUDGzD747eQWg?cluster=devnet):
+
+- **Collection `World Cup Party`:** [`3jbJqw2xtEgXnykq6rKhULSHsfsKp1ks2WWb7gFXvhr9`](https://explorer.solana.com/address/3jbJqw2xtEgXnykq6rKhULSHsfsKp1ks2WWb7gFXvhr9?cluster=devnet)
 
 | # | Ball | Mint |
 |---|------|------|
-| 1 | Classic Telstar | [`EnJu67XtXmcz19PWdET9FHW5rW1jT46ebBkJ6Ati3jcp`](https://explorer.solana.com/address/EnJu67XtXmcz19PWdET9FHW5rW1jT46ebBkJ6Ati3jcp?cluster=devnet) |
-| 2 | Golden Trophy | [`AuaqhWzUKuo1HsqjpzZEQZ5R9anu8FPBiz9EqvWSrptR`](https://explorer.solana.com/address/AuaqhWzUKuo1HsqjpzZEQZ5R9anu8FPBiz9EqvWSrptR?cluster=devnet) |
-| 3 | Samba | [`6vZQeBqkSGqAunZYzmmB9LFuiXghbq2CY2UaSpUbGMhr`](https://explorer.solana.com/address/6vZQeBqkSGqAunZYzmmB9LFuiXghbq2CY2UaSpUbGMhr?cluster=devnet) |
-| 4 | Albiceleste | [`GWoGKHtu4CVNWQaQA6dWyc5XS1MzSS4r6mbS9jCb9u7w`](https://explorer.solana.com/address/GWoGKHtu4CVNWQaQA6dWyc5XS1MzSS4r6mbS9jCb9u7w?cluster=devnet) |
-| 5 | Neon Disco | [`H1GiM2cpYFBpxxR96JwzNWQP4kCadpycdfBK49s6ZmMK`](https://explorer.solana.com/address/H1GiM2cpYFBpxxR96JwzNWQP4kCadpycdfBK49s6ZmMK?cluster=devnet) |
-| 6 | Fireball | [`FZr3eaVejRbbpmEausMtTHDipRfxHm1cMLkYgMgYpAER`](https://explorer.solana.com/address/FZr3eaVejRbbpmEausMtTHDipRfxHm1cMLkYgMgYpAER?cluster=devnet) |
+| 1 | Classic Telstar | [`5EtoVH1WXobFaL7Y9pNKxALv6cLRYMTEVgCT3zxe5cr7`](https://explorer.solana.com/address/5EtoVH1WXobFaL7Y9pNKxALv6cLRYMTEVgCT3zxe5cr7?cluster=devnet) |
+| 2 | Golden Trophy | [`7zz3xpoX6Fk4CU96SK6hSGxMjGiivobXo3fuiUiqMF6L`](https://explorer.solana.com/address/7zz3xpoX6Fk4CU96SK6hSGxMjGiivobXo3fuiUiqMF6L?cluster=devnet) |
+| 3 | Samba | [`4Zhxn9dn5fAbRpNxErZbEhszjWzk3avqAEbj5C9RUucE`](https://explorer.solana.com/address/4Zhxn9dn5fAbRpNxErZbEhszjWzk3avqAEbj5C9RUucE?cluster=devnet) |
+| 4 | Albiceleste | [`5AXGgorpHQMv9T3mWyDUFKeCnWJqKW3jzJjmk3Ba5hjH`](https://explorer.solana.com/address/5AXGgorpHQMv9T3mWyDUFKeCnWJqKW3jzJjmk3Ba5hjH?cluster=devnet) |
+| 5 | Neon Disco | [`F5rFRUq7wqKb3HcvQ8bnUNssuZuZyUnWg9sA7z3iMG92`](https://explorer.solana.com/address/F5rFRUq7wqKb3HcvQ8bnUNssuZuZyUnWg9sA7z3iMG92?cluster=devnet) |
+| 6 | Fireball | [`BowXmVXfVbMWsCbs3MugAFkaphhZxTYREUxow8zk9f8A`](https://explorer.solana.com/address/BowXmVXfVbMWsCbs3MugAFkaphhZxTYREUxow8zk9f8A?cluster=devnet) |
 
 Re-running `npm run seed` creates a fresh, independent collection with new mints.
 
