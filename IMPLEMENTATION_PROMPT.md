@@ -94,14 +94,18 @@ Ticket          { id(PK), eventId(FK), wallet(FK), assetMint(unique), metadataUr
 
 ### 6.2 Host — create & manage event
 1. **Create Event** form: banner upload, title, description, start date/time, duration,
-   location (name + address; optional map pin), capacity, free/paid, `requireApproval`.
+   location (name + address; optional map pin), capacity, free/paid, `requireApproval`,
+   and the **NFT collection** — either create a new platform-managed collection
+   (recommended) or **link an existing collection address the host controls** (see §6.5).
 2. On publish, backend creates the event's **Core Collection** (authority = platform
-   keypair) and stores metadata.
+   keypair) and stores metadata — or verifies the linked collection's update authority.
 3. Host dashboard: list of requests, approve/reject, live check-in count.
 
 ### 6.3 Participant — get a ticket
-1. Browse/search published events; open event detail page.
-2. Click **Request to attend** (or **Get ticket** if open/free).
+1. Browse/search published events; open event detail page. The **public teaser** shows
+   name, date, duration, banner, and collection name; **exact time, precise location, and
+   the participant list are gated** and unlock only for holders (see §6.5).
+2. Click **Request to attend** (or **Get ticket** / **Buy** if open/free).
 3. If `requireApproval`: request goes to `pending`; host approves → mint. Else: mint now.
 4. **Mint**: backend mints a Core **Asset** into the event's collection to the
    participant's wallet. Metadata includes event name, banner image, start time, a unique
@@ -110,6 +114,23 @@ Ticket          { id(PK), eventId(FK), wallet(FK), assetMint(unique), metadataUr
 
 ### 6.4 Door check-in (the security-critical flow)
 See §7 — use the **rotating signed QR** design, not a static mint-address QR.
+
+### 6.5 Token-gated access (the "Flow Pitch" layer)
+This is the browse/access layer and is **separate from, not a replacement for, the door
+check-in in §6.4/§7**. Token-gating proves *current ownership*; it does **not** prove
+physical presence and cannot stop one NFT being passed between wallets at the door.
+
+1. Event links are **public** with teaser info (name, date, duration, photo, collection
+   name).
+2. On **Connect Wallet**, run a live ownership check via the **DAS API**: does the wallet
+   hold any Asset in this event's collection?
+3. **No holding →** show a **Get / Buy ticket** CTA that routes to the mint/purchase flow
+   (§6.3). "Buy" relocates minting; it does not remove it — pick a source: a
+   **platform-managed mint page** (controlled price/supply, recommended) or an external
+   marketplace when a linked collection is used.
+4. **Holds a ticket →** unlock gated content: **exact time, precise location, participant
+   list, and the attendee's own ticket QR**. For privacy, prefer attendee counts / opt-in
+   display names over raw wallet addresses in the participant list.
 
 ## 7. Check-in design (anti-fraud) — REQUIRED
 
@@ -195,3 +216,24 @@ scans and signs it. Same verification. The rotating-attendee-QR flow is smoother
   admit valid holders and reject reused/expired/non-holder QRs.
 - UI is clean, mobile-first (shadcn), and the codebase is structured for a Telegram Mini
   App port.
+
+---
+
+## Appendix A — "Flow Pitch" validation & reconciliation
+
+The team proposed a simpler token-gating flow. It is **valid as the access/discovery
+layer** and folded into §6.5, but it does **not** replace the offline door check-in that
+the original brief marked mandatory. Step-by-step:
+
+| Flow-pitch step | Verdict | Reconciliation |
+|---|---|---|
+| **1. Create event + specify NFT collection address** | ✅ Consistent (`event → collection`). | Support two modes: platform-created collection (recommended) **or** link an existing collection **the host provably controls** (verify update authority — don't let a host gate on someone else's collection). See §6.2/§6.5. |
+| **2. Share link with name, date, duration, photo, collection name** | ✅ Good. Nice public-teaser idea. | Adopted as the **public teaser**; exact time + location + participant list are holder-gated (§6.5). |
+| **3a. Connect wallet → ownership check** | ✅ Standard token-gating via DAS. | Implemented in §6.5 step 2. |
+| **3b. No NFT → redirect to buy** | ⚠️ Underspecified. "Buy" **relocates** minting, it doesn't remove it. | Route to the mint/purchase flow (§6.3). Choose a source: platform mint page (controlled price/supply) vs external marketplace for linked collections. |
+| **3c. Has NFT → reveal participant list + exact time** | ✅ Good gate, ⚠️ privacy. | Adopted (§6.5 step 4). Prefer counts / opt-in names over raw wallets. |
+| **(missing) Offline door check-in** | ❌ **Gap vs original brief.** | Token-gating ≠ at-the-door validation: it can't prove physical presence and can't stop one NFT being passed between wallets. Keep the rotating signed-QR check-in + check-in log (§6.4/§7) for offline events. |
+
+**Net:** ship the flow pitch as the access layer **plus** the §7 check-in as the door
+layer. Together they cover both "who may enter" (ownership) and "this person, this ticket,
+once" (presence + single-use).
