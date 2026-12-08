@@ -8,7 +8,7 @@ import { getInventory, RESERVATION_TTL_MS } from "../lib/inventory.js";
 import { getAssetInfo } from "../lib/assets.js";
 import { withLock } from "../lib/locks.js";
 import { teaserEvent } from "../lib/serialize.js";
-import { applyEscrowPurchase, fulfillOrder, markOrderPaid } from "../lib/fulfillment.js";
+import { applyEscrowPurchase } from "../lib/fulfillment.js";
 import {
   buildBuyInstruction,
   deriveReceiptPda,
@@ -21,11 +21,10 @@ import {
 } from "../lib/escrow.js";
 import type { Services } from "../services.js";
 
-const ACTIVE_ORDER = ["pending", "paid", "fulfilled"];
+const ACTIVE_ORDER = ["pending", "fulfilled"];
 
 /** Loads and sanity-checks the on-chain Sale backing an escrow event. */
 async function loadEscrowSale(services: Services, event: Event): Promise<{ sale: PublicKey; account: SaleAccount }> {
-  if (!event.escrowSale) throw conflict("sale_not_configured", "Escrow event has no Sale PDA");
   const sale = new PublicKey(event.escrowSale);
   const account = await services.fetchSaleAccount(sale);
   if (!account) {
@@ -57,13 +56,13 @@ async function assertWalletAllowance(eventId: string, buyer: string, limit: numb
 }
 
 /** Reserve one asset for `buyer` (serialized per event so concurrent buyers get different assets). */
-async function reserveOrder(event: Event, buyer: string, priceLamports: bigint, status: "pending" | "paid") {
+async function reserveOrder(event: Event, buyer: string, priceLamports: bigint) {
   return withLock(`event:${event.id}`, async () => {
     const inv = await getInventory(event);
     const pick = inv.available[0];
     if (!pick) throw conflict("sold_out", "No tickets remaining");
     return db.order.create({
-      data: { eventId: event.id, buyerWallet: buyer, status, priceLamports, nftMint: pick.id },
+      data: { eventId: event.id, buyerWallet: buyer, status: "pending", priceLamports, nftMint: pick.id },
     });
   });
 }
@@ -75,66 +74,30 @@ function orderJson(o: Order) {
     status: o.status,
     priceLamports: Number(o.priceLamports),
     nftMint: o.nftMint,
-    paymentSig: o.paymentSig,
-    transferSig: o.transferSig,
+    buySig: o.buySig,
     failReason: o.failReason,
     createdAt: o.createdAt,
   };
 }
 
 export async function orderRoutes(app: FastifyInstance): Promise<void> {
-  /** Reserve one unsold NFT and open an order (spec §6.3 step 2–3). */
+  /**
+   * Reserve one asset held by the event's Sale PDA and return the
+   * `timy_escrow::buy` instruction for the buyer to sign (spec §6.3).
+   */
   app.post("/events/:id/orders", { preHandler: requireAuth }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const buyer = walletOf(req);
     const event = await db.event.findUnique({ where: { id } });
     if (!event || event.status !== "published") throw notFound("Event not found");
-    if (event.sellMode === "escrow") {
-      reply.code(201);
-      return createEscrowOrder(app.services, event, buyer);
-    }
-    if (event.sellMode !== "treasury") {
-      throw conflict(
-        "sell_mode_unsupported",
-        `Sell mode "${event.sellMode}" is not supported — the host must use "treasury" or "escrow"`,
-      );
-    }
-
-    const isFree = event.priceLamports === 0n;
-    if (isFree) {
-      await assertWalletAllowance(
-        id,
-        buyer,
-        1,
-        "already_claimed",
-        "Free events are limited to one ticket per wallet",
-      );
-    }
-
-    // free ticket needs no payment step
-    const order = await reserveOrder(event, buyer, event.priceLamports, isFree ? "paid" : "pending");
-
-    if (isFree) {
-      const fulfilled = await fulfillOrder(app.services, event, order.id);
-      reply.code(201);
-      return { order: orderJson(fulfilled), payment: null };
-    }
-
+    const res = await createEscrowOrder(app.services, event, walletOf(req));
     reply.code(201);
-    return {
-      order: orderJson(order),
-      payment: {
-        payTo: event.payoutWallet,
-        lamports: Number(event.priceLamports),
-        memo: order.id,
-      },
-    };
+    return res;
   });
 
   /**
-   * Confirm payment → fulfill. Fully idempotent: re-calling with the same
-   * order re-verifies at most once and retries a failed transfer (spec §6.3
-   * atomicity caveat).
+   * Webhook fallback: the buyer reports its confirmed `buy` signature; the
+   * server verifies the `TicketPurchased` event in the tx logs itself.
+   * Idempotent with the indexer webhook.
    */
   app.post("/orders/:id/confirm", { preHandler: requireAuth }, async (req) => {
     const { id } = req.params as { id: string };
@@ -147,46 +110,20 @@ export async function orderRoutes(app: FastifyInstance): Promise<void> {
     if (signature !== undefined && (typeof signature !== "string" || signature.length > 128)) {
       throw badRequest("bad_request", "signature must be a base58 transaction signature");
     }
-
-    if (order.event.sellMode === "escrow") {
-      return { order: orderJson(await confirmEscrowOrder(app.services, order, order.event, signature)) };
-    }
-
-    const revivable = order.status === "failed" && order.failReason === "reservation_expired";
-    if ((order.status === "failed" && !revivable) || order.status === "refund_due") {
-      throw conflict("order_closed", `Order is ${order.status}`);
-    }
-
-    if (order.status === "pending" || revivable) {
-      if (!signature) throw badRequest("bad_request", "signature is required");
-      await app.services.verifyPayment({
-        signature,
-        orderId: order.id,
-        buyerWallet: order.buyerWallet,
-        payoutWallet: order.event.payoutWallet,
-        minLamports: order.priceLamports,
-      });
-      await markOrderPaid(order.id, signature);
-    }
-
-    const fulfilled = await fulfillOrder(app.services, order.event, order.id);
-    return { order: orderJson(fulfilled) };
+    return { order: orderJson(await confirmEscrowOrder(app.services, order, order.event, signature)) };
   });
 
   /**
-   * Buyer abandons a pending escrow order (buy tx failed, was rejected or
+   * Buyer abandons a pending order (buy tx failed, was rejected or
    * never sent): releases the reservation and the per-wallet allowance at
    * once instead of after the 15-minute TTL. If the buy did land, the
    * webhook / `/confirm` still fulfills it (chain is the truth).
    */
   app.post("/orders/:id/cancel", { preHandler: requireAuth }, async (req) => {
     const { id } = req.params as { id: string };
-    const order = await db.order.findUnique({ where: { id }, include: { event: true } });
+    const order = await db.order.findUnique({ where: { id } });
     if (!order) throw notFound("Order not found");
     if (order.buyerWallet !== walletOf(req)) throw forbidden("Not your order");
-    if (order.event.sellMode !== "escrow") {
-      throw conflict("not_cancellable", "Only escrow orders can be cancelled (treasury payments may be in flight)");
-    }
     if (order.status === "failed" && order.failReason === "cancelled") return { order: orderJson(order) };
     const { count } = await db.order.updateMany({
       where: { id, status: "pending" },
@@ -226,10 +163,10 @@ export async function orderRoutes(app: FastifyInstance): Promise<void> {
 }
 
 /**
- * Escrow order: reserve an asset held by the Sale PDA and hand the client
- * everything it needs to sign `timy_escrow::buy` itself. Payment + delivery
- * then happen atomically on chain; the server learns about it from the
- * indexer webhook (or `/confirm` as a fallback).
+ * Reserve an asset held by the Sale PDA and hand the client everything it
+ * needs to sign `timy_escrow::buy` itself. Payment + delivery then happen
+ * atomically on chain; the server learns about it from the indexer webhook
+ * (or `/confirm` as a fallback).
  *
  * `orderRef` is the 32-byte `order_ref` as lowercase hex (64 chars) =
  * utf8(Order.id) zero-padded; `instruction.data` is base64.
@@ -251,7 +188,7 @@ async function createEscrowOrder(services: Services, event: Event, buyer: string
       `This sale is limited to ${account.maxPerWallet} ticket(s) per wallet`,
     );
     // The on-chain price is what `buy` will actually charge.
-    order = await reserveOrder(event, buyer, account.priceLamports, "pending");
+    order = await reserveOrder(event, buyer, account.priceLamports);
   }
   const asset = order.nftMint as string;
   const buyerKey = new PublicKey(buyer);
@@ -268,7 +205,6 @@ async function createEscrowOrder(services: Services, event: Event, buyer: string
 
   return {
     order: orderJson(order),
-    payment: null,
     escrow: {
       mode: "escrow" as const,
       programId: escrowProgramId.toBase58(),
@@ -288,7 +224,7 @@ async function createEscrowOrder(services: Services, event: Event, buyer: string
 }
 
 /**
- * The buyer's newest unexpired pending order for this escrow event, with a
+ * The buyer's newest unexpired pending order for this event, with a
  * reservation that is still sellable (re-reserved if its asset was sold or
  * withdrawn meanwhile). `null` if there is none.
  */
@@ -338,7 +274,6 @@ async function confirmEscrowOrder(
   event: Event,
   signature: string | undefined,
 ): Promise<Order> {
-  if (order.status === "refund_due") throw conflict("order_closed", `Order is ${order.status}`);
   if (!signature) throw badRequest("bad_request", "signature is required");
 
   const tx = await services.fetchTxLogs(signature);

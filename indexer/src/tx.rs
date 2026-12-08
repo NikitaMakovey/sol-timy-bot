@@ -165,19 +165,19 @@ mod tests {
 
     #[test]
     fn legacy_flags() {
-        let tx = fixture("underpaid_split");
+        let tx = fixture("escrow_buy");
         let keys = tx.account_keys();
-        assert_eq!(keys.len(), 5);
+        assert_eq!(keys.len(), 10);
         assert!(keys.is_signer(0) && keys.is_writable(0));
-        assert!(!keys.is_signer(1) && keys.is_writable(1) && keys.is_writable(2));
-        // last two (system, memo) are readonly unsigned
-        assert!(!keys.is_writable(3) && !keys.is_writable(4));
+        assert!((1..5).all(|i| !keys.is_signer(i) && keys.is_writable(i)));
+        // last five (programs, collection, …) are readonly unsigned
+        assert!((5..10).all(|i| !keys.is_signer(i) && !keys.is_writable(i)));
         assert!(!tx.is_failed());
     }
 
     #[test]
     fn v0_loaded_addresses_resolve_after_static_keys() {
-        let tx = fixture("v0_payment_lookup");
+        let tx = fixture("v0_lookup_table");
         assert_eq!(tx.version, Some(Value::from(0)));
         let keys = tx.account_keys();
         assert_eq!(keys.len(), 6);
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn failed_tx_detected() {
-        let tx = fixture("failed_payment");
+        let tx = fixture("failed_tx");
         assert!(tx.is_failed());
         assert_eq!(tx.err().unwrap()["InstructionError"][1]["Custom"], 1);
     }

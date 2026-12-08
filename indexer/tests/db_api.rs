@@ -20,7 +20,7 @@ use timy_indexer::{
     app,
     chain::ChainSource,
     config::Config,
-    fake::{FakeChain, TxBuilder, random_pubkey},
+    fake::{FakeChain, random_pubkey},
     ingest::IngestCommand,
     metrics::Metrics,
     store::WatchKind,
@@ -30,7 +30,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-use common::{ESCROW, SECRET, Sink, start_sink};
+use common::{ESCROW, SECRET, Sink, buy_tx, start_sink};
 
 const TOKEN: &str = "api-token-0123456789abcdef";
 
@@ -149,7 +149,7 @@ async fn api_endpoints() {
 }
 
 /// Full wiring (ingest + finalizer + dispatcher + HTTP) against the fake chain:
-/// payments flow to the webhook, the order is queryable, and cancellation
+/// escrow purchases flow to the webhook, the order is queryable, and cancellation
 /// shuts every task down cleanly.
 #[tokio::test]
 #[ignore = "needs TEST_DATABASE_URL; run with --include-ignored"]
@@ -158,11 +158,11 @@ async fn full_app_delivers_webhooks_and_shuts_down_gracefully() {
     let sink = Arc::new(Sink::default());
     let sink_url = start_sink(sink.clone()).await;
     let chain = Arc::new(FakeChain::new());
-    let (payer, payout) = (random_pubkey(), random_pubkey());
+    let (buyer, sale) = (random_pubkey(), random_pubkey());
     db.store.watch(ESCROW, WatchKind::Program).await.unwrap();
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
     for i in 0..5u64 {
-        chain.push_tx(&TxBuilder::new(10 + i, &payer).transfer(&payer, &payout, 100).memo(&format!("app{i}")).build());
+        chain.push_tx(&buy_tx(10 + i, &buyer, &sale, &format!("app{i}"), 100));
     }
 
     let env = HashMap::from([
@@ -192,7 +192,7 @@ async fn full_app_delivers_webhooks_and_shuts_down_gracefully() {
     };
     wait_for(5).await;
     // New activity while running is picked up by the periodic poll.
-    chain.push_tx(&TxBuilder::new(20, &payer).transfer(&payer, &payout, 100).memo("app5").build());
+    chain.push_tx(&buy_tx(20, &buyer, &sale, "app5", 100));
     wait_for(6).await;
 
     cancel.cancel();
@@ -206,6 +206,7 @@ async fn full_app_delivers_webhooks_and_shuts_down_gracefully() {
     assert_eq!(db.count("SELECT count(*) FROM outbox WHERE delivered_at IS NULL").await, 0);
     let ev = db.store.events_by_order("app3").await.unwrap();
     assert_eq!(ev.len(), 1);
-    assert_eq!(ev[0].data["payTo"], payout);
+    assert_eq!(ev[0].kind, "escrow_purchase");
+    assert_eq!((ev[0].data["sale"].as_str(), ev[0].data["buyer"].as_str()), (Some(&*sale), Some(&*buyer)));
     db.cleanup().await;
 }

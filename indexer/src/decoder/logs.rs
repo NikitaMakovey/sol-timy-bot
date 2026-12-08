@@ -100,7 +100,6 @@ mod tests {
     const COMPUTE_BUDGET: &str = "ComputeBudget111111111111111111111111111111";
     const WRAPPER: &str = "Wrapper1111111111111111111111111111111111";
     const SYSTEM: &str = crate::SYSTEM_PROGRAM_ID;
-    const MEMO: &str = crate::MEMO_PROGRAM_ID;
 
     fn l(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -158,7 +157,7 @@ mod tests {
 
     #[test]
     fn precompiles_do_not_shift_top_level_indexes() {
-        // Message: [ed25519, transfer, escrow buy, memo]. The ed25519
+        // Message: [ed25519, transfer, escrow buy, compute budget]. The ed25519
         // precompile logs nothing, so the escrow frame is the 2nd `invoke [1]`
         // but the 3rd instruction (index 2).
         let ed25519 = crate::PRECOMPILE_PROGRAM_IDS[0];
@@ -168,22 +167,23 @@ mod tests {
             &format!("Program {ESCROW} invoke [1]"),
             "Program data: AQID",
             &format!("Program {ESCROW} success"),
-            &format!("Program {MEMO} invoke [1]"),
-            &format!("Program {MEMO} success"),
+            &format!("Program {COMPUTE_BUDGET} invoke [1]"),
+            &format!("Program {COMPUTE_BUDGET} success"),
         ]);
-        let pd = program_data(&logs, ESCROW, &[ed25519, SYSTEM, ESCROW, MEMO]);
+        let pd = program_data(&logs, ESCROW, &[ed25519, SYSTEM, ESCROW, COMPUTE_BUDGET]);
         assert!(!pd.frame_mismatch);
         assert_eq!(pd.entries, vec![ProgramDataEntry { top_level_index: 2, data: vec![1, 2, 3] }]);
 
         // Several precompiles, including one between other instructions.
         let secp = crate::PRECOMPILE_PROGRAM_IDS[1];
-        let pd = program_data(&logs, ESCROW, &[ed25519, secp, SYSTEM, ed25519, ESCROW, MEMO]);
+        let pd = program_data(&logs, ESCROW, &[ed25519, secp, SYSTEM, ed25519, ESCROW, COMPUTE_BUDGET]);
         assert_eq!(pd.entries[0].top_level_index, 4);
     }
 
     #[test]
     fn logs_disagreeing_with_the_message_are_flagged() {
-        let logs = l(&[&format!("Program {ESCROW} invoke [1]"), "Program data: AQID", &format!("Program {ESCROW} success")]);
+        let logs =
+            l(&[&format!("Program {ESCROW} invoke [1]"), "Program data: AQID", &format!("Program {ESCROW} success")]);
         let pd = program_data(&logs, ESCROW, &[SYSTEM]);
         assert!(pd.frame_mismatch);
         assert_eq!(pd.entries[0].top_level_index, 0);

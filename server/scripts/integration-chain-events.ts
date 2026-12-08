@@ -1,9 +1,9 @@
 /**
  * Server integration test for the Rust-side contract (docs/ARCHITECTURE-rust.md §3):
- *   indexer webhook (HMAC, dedupe, payment, escrow_purchase, reverted),
- *   escrow order flow (+ /confirm log-decoding fallback), indexer-backed
- *   ownership reads, and the byte-level escrow encodings (PDAs, order_ref,
- *   Sale account, TicketPurchased).
+ *   indexer webhook (HMAC, dedupe, escrow_purchase, reverted, unsupported
+ *   kinds), escrow event + order flow (+ /confirm log-decoding fallback),
+ *   indexer-backed ownership reads, and the byte-level escrow encodings
+ *   (PDAs, order_ref, Sale account, TicketPurchased).
  *
  * Fully hermetic: temp SQLite DB (migrated with `prisma migrate deploy`), an
  * in-process stub indexer HTTP server, the Fastify app built in-process with
@@ -27,7 +27,6 @@ const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "timy-chain-events-"));
 const WEBHOOK_SECRET = "test-webhook-secret-" + randomBytes(8).toString("hex");
 const API_TOKEN = "test-indexer-token";
-const treasuryKp = Keypair.generate();
 
 /* ------------------------------------------------------------------ */
 /* Stub indexer                                                         */
@@ -103,8 +102,6 @@ Object.assign(process.env, {
   SESSION_SECRET: "test-session-secret",
   RPC_URL: "http://127.0.0.1:9", // discard port: accidental RPC fails fast
   DAS_RPC_URL: "",
-  TREASURY_SECRET: JSON.stringify(Array.from(treasuryKp.secretKey)),
-  TREASURY_KEYPAIR_PATH: "",
   INDEXER_URL: `http://127.0.0.1:${stubPort}`,
   INDEXER_API_TOKEN: API_TOKEN,
   INDEXER_WEBHOOK_SECRET: WEBHOOK_SECRET,
@@ -123,38 +120,23 @@ const { db } = await import("../src/db.js");
 const escrow = await import("../src/lib/escrow.js");
 const { signWebhookBody } = await import("../src/routes/internal.js");
 const { getAssetInfo, listAssetsOwnedBy } = await import("../src/lib/assets.js");
-const { markOrderPaidHooks } = await import("../src/lib/fulfillment.js");
 const { MPL_CORE_PROGRAM_ID } = await import("../src/env.js");
 
 /* ------------------------------------------------------------------ */
 /* Injected chain services                                              */
 /* ------------------------------------------------------------------ */
 
-const transfers: Array<{ asset: string; to: string }> = [];
-const transferFaults = { failNext: 0, attempts: 0 };
 const saleAccounts = new Map<string, import("../src/lib/escrow.js").SaleAccount>();
 const txLogs = new Map<string, { err: unknown; logs: string[]; slot: number }>();
 const host = Keypair.generate().publicKey.toBase58();
+/** Collections whose Core update authority is NOT the host (default: the host). */
+const foreignCollections = new Map<string, string>();
 
 const app = await buildApp({
   logger: false,
   services: {
-    async transferFromTreasury(asset, to) {
-      transferFaults.attempts++;
-      if (transferFaults.failNext > 0) {
-        transferFaults.failNext--;
-        throw new Error("simulated RPC failure while sending the NFT");
-      }
-      transfers.push({ asset: asset.id, to });
-      const a = stub.assets.get(asset.id);
-      if (a) a.owner = to; // the indexer would observe the transfer
-      return "TransferSig" + transfers.length;
-    },
     async getCollectionInfo(address) {
-      return { address, name: "Test Collection", standard: "core", authorities: [host] };
-    },
-    async verifyPayment() {
-      throw new Error("verifyPayment must not be called in this test");
+      return { address, name: "Test Collection", updateAuthority: foreignCollections.get(address) ?? host };
     },
     async fetchSaleAccount(sale) {
       return saleAccounts.get(sale.toBase58()) ?? null;
@@ -391,10 +373,6 @@ await test("owner listings use the indexer only for synced collections", async (
   const calls = stub.statusCalls;
   assert.equal((await listAssetsOwnedBy(owner, col)).length, 1);
   assert.equal(stub.statusCalls, calls, "synced status is cached");
-  // Token-Metadata collections are never indexed → never synced → RPC/DAS.
-  const tm = newWallet();
-  addAsset(owner, tm, "TM-like");
-  await assert.rejects(listAssetsOwnedBy(owner, tm));
 });
 
 /* ------------------------------------------------------------------ */
@@ -447,236 +425,56 @@ await test("valid deposit event → 200 recorded; redelivery → 200 duplicate",
   assert.equal(r2.json.duplicate, true);
 });
 
-/* ------------------------------------------------------------------ */
-/* 4. Treasury mode: memo payment via webhook                           */
-/* ------------------------------------------------------------------ */
-console.log("treasury payment webhook");
-
-const treasury = treasuryKp.publicKey.toBase58();
-const tCollection = newWallet();
-const tPayout = newWallet();
-const tAssets = [addAsset(treasury, tCollection, "T#1"), addAsset(treasury, tCollection, "T#2")];
-stub.synced.add(tCollection);
-const buyerA = newWallet();
-const buyerB = newWallet();
-await db.user.createMany({ data: [{ wallet: buyerA }, { wallet: buyerB }] });
-let tEventId = "";
-let tOrderId = "";
-const paySig = fakeSig();
-
-await test("treasury event create registers payout + collection with /v1/watch", async () => {
-  stub.watchCalls.length = 0;
-  const r = await api("POST", "/events", host, eventBody({ priceLamports: 5000, collectionAddress: tCollection, payoutWallet: tPayout }));
-  assert.equal(r.status, 200, JSON.stringify(r.json));
-  tEventId = r.json.event.id;
-  assert.equal(r.json.event.sellMode, "treasury");
-  assert.equal(r.json.escrow, null);
-  await until(() => stub.watchCalls.length > 0);
-  assert.equal(stub.watchCalls[0]!.auth, `Bearer ${API_TOKEN}`);
-  assert.deepEqual(stub.watchCalls[0]!.body, { addresses: [tPayout], collections: [tCollection] });
-});
-
-await test("sellMode host_signed is refused with a rename hint", async () => {
-  const r = await api("POST", "/events", host, eventBody({ sellMode: "host_signed", collectionAddress: tCollection }));
-  assert.equal(r.status, 400);
-  assert.equal(r.json.error, "sell_mode_renamed");
-});
-
-await test("order creation reserves an asset from indexer inventory", async () => {
-  const r = await api("POST", `/events/${tEventId}/orders`, buyerA);
-  assert.equal(r.status, 201, JSON.stringify(r.json));
-  tOrderId = r.json.order.id;
-  assert.ok(tAssets.includes(r.json.order.nftMint));
-  assert.deepEqual(r.json.payment, { payTo: tPayout, lamports: 5000, memo: tOrderId });
-});
-
-const payment = (over: Record<string, unknown> = {}, sig = paySig) => ({
-  id: `${sig}:1`,
-  kind: "payment",
-  slot: 100,
-  signature: sig,
-  commitment: "confirmed",
-  blockTime: 1700000000,
-  data: { orderId: tOrderId, payer: buyerA, payTo: tPayout, lamports: "5000", ...over },
-});
-
-await test("payment with wrong payer / payee / amount → 200 ignored, order untouched", async () => {
-  for (const [over, reason] of [
-    [{ payer: buyerB }, "wrong_payer"],
-    [{ payTo: newWallet() }, "wrong_payee"],
-    [{ lamports: "4999" }, "underpaid"],
-  ] as const) {
-    const sig = fakeSig();
-    const r = await webhook(payment(over, sig));
-    assert.equal(r.status, 200);
-    assert.equal(r.json.outcome, `ignored:${reason}`);
-  }
-  const o = await db.order.findUniqueOrThrow({ where: { id: tOrderId } });
-  assert.equal(o.status, "pending");
-  assert.equal(transfers.length, 0);
-});
-
-await test("valid payment webhook → order paid → fulfilled via treasury transfer + ticket", async () => {
-  const r = await webhook(payment());
-  assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.equal(r.json.outcome, "applied");
-  const o = await db.order.findUniqueOrThrow({ where: { id: tOrderId } });
-  assert.equal(o.status, "fulfilled");
-  assert.equal(o.paymentSig, paySig);
-  assert.equal(o.transferSig, "TransferSig1");
-  assert.equal(transfers.length, 1);
-  assert.deepEqual(transfers[0], { asset: o.nftMint, to: buyerA });
-  const tickets = await db.ticket.findMany({ where: { eventId: tEventId } });
-  assert.equal(tickets.length, 1);
-  assert.equal(tickets[0]!.wallet, buyerA);
-});
-
-await test("duplicate payment delivery → 2xx, no second transfer, no second ticket", async () => {
-  const r = await webhook(payment());
-  assert.equal(r.status, 200);
-  assert.equal(r.json.duplicate, true);
-  // Same tx reported under a different ix id still cannot double-deliver.
-  const r2 = await webhook({ ...payment(), id: `${paySig}:2` });
-  assert.equal(r2.status, 200);
-  assert.equal(transfers.length, 1);
-  assert.equal(await db.ticket.count({ where: { eventId: tEventId } }), 1);
-});
-
-await test("second payment for an already-paid order → ignored (manual refund), no delivery", async () => {
-  const r = await webhook(payment({}, fakeSig()));
-  assert.equal(r.status, 200);
-  assert.equal(r.json.outcome, "ignored:order_already_paid");
-  assert.equal(transfers.length, 1);
-});
-
-await test("/orders/:id/confirm after webhook fulfilment is a no-op", async () => {
-  const r = await api("POST", `/orders/${tOrderId}/confirm`, buyerA, { signature: paySig });
-  assert.equal(r.status, 200);
-  assert.equal(r.json.order.status, "fulfilled");
-});
-
-await test("reverted payment after delivery → order flagged, ticket kept", async () => {
-  const r = await webhook({
-    id: `revert-${paySig}`,
-    kind: "reverted",
-    slot: 400,
-    signature: paySig,
+await test("well-formed envelope of an unsupported kind (e.g. legacy `payment`) → 200 ignored, recorded once", async () => {
+  const env = {
+    id: `${fakeSig()}:1`,
+    kind: "payment",
+    slot: 100,
+    signature: "legacy",
     commitment: "confirmed",
     blockTime: null,
-    data: { originalId: `${paySig}:1` },
-  });
-  assert.equal(r.status, 200, JSON.stringify(r.json));
-  const o = await db.order.findUniqueOrThrow({ where: { id: tOrderId } });
-  assert.equal(o.status, "fulfilled");
-  assert.equal(o.failReason, `chain_reverted:${paySig}:1`);
-  assert.equal(await db.ticket.count({ where: { eventId: tEventId } }), 1);
-  const mark = await db.processedChainEvent.findUniqueOrThrow({ where: { id: `${paySig}:1` } });
-  assert.ok(mark.revertedAt);
-});
-
-const tPayment = (orderId: string, payer: string, sig = fakeSig()) => ({
-  id: `${sig}:1`,
-  kind: "payment",
-  slot: 100,
-  signature: sig,
-  commitment: "confirmed",
-  blockTime: 1700000000,
-  data: { orderId, payer, payTo: tPayout, lamports: "5000" },
-});
-async function newTreasuryOrder(): Promise<{ buyer: string; orderId: string }> {
-  addAsset(treasury, tCollection, `T#${tAssets.length + 1}`);
-  tAssets.push("x");
-  const buyer = newWallet();
-  await db.user.create({ data: { wallet: buyer } });
-  const r = await api("POST", `/events/${tEventId}/orders`, buyer);
-  assert.equal(r.status, 201, JSON.stringify(r.json));
-  return { buyer, orderId: r.json.order.id };
-}
-
-await test("concurrent duplicate deliveries → exactly one applies, one transfer, one record", async () => {
-  const { buyer, orderId } = await newTreasuryOrder();
-  const env = tPayment(orderId, buyer);
-  const before = transfers.length;
-  const [r1, r2] = await Promise.all([webhook(env), webhook(env)]);
-  assert.equal(r1.status, 200, JSON.stringify(r1.json));
-  assert.equal(r2.status, 200, JSON.stringify(r2.json));
-  assert.equal([r1, r2].filter((r) => r.json.duplicate === false).length, 1);
-  assert.equal(transfers.length, before + 1);
-  assert.equal(await db.processedChainEvent.count({ where: { id: env.id } }), 1);
-  assert.equal(await db.ticket.count({ where: { eventId: tEventId, wallet: buyer } }), 1);
-  assert.equal((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status, "fulfilled");
-});
-
-await test("transient transfer failure → 5xx, nothing recorded; redelivery applies once", async () => {
-  const { buyer, orderId } = await newTreasuryOrder();
-  const env = tPayment(orderId, buyer);
-  const before = transfers.length;
-  transferFaults.failNext = 1;
-  const r1 = await webhook(env);
-  assert.equal(r1.status, 502, JSON.stringify(r1.json));
-  assert.equal(await db.processedChainEvent.count({ where: { id: env.id } }), 0);
-  assert.equal((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status, "paid");
-  const r2 = await webhook(env);
-  assert.equal(r2.status, 200, JSON.stringify(r2.json));
-  assert.equal(r2.json.outcome, "applied");
-  assert.equal((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status, "fulfilled");
-  assert.equal(transfers.length, before + 1, "exactly one successful transfer");
-});
-
-await test("reservation expiring between read and write of markOrderPaid → order revived, not lost", async () => {
-  const { buyer, orderId } = await newTreasuryOrder();
-  markOrderPaidHooks.beforeUpdate = async (id, attempt) => {
-    // What a concurrent getInventory → expireStaleOrders does at the TTL.
-    if (id === orderId && attempt === 1) {
-      await db.order.update({
-        where: { id },
-        data: { status: "failed", failReason: "reservation_expired", closedAt: new Date() },
-      });
-    }
+    data: { orderId: "whatever", payer: newWallet(), payTo: newWallet(), lamports: "5000" },
   };
-  try {
-    const r = await webhook(tPayment(orderId, buyer));
-    assert.equal(r.status, 200, JSON.stringify(r.json));
-    assert.equal(r.json.outcome, "applied");
-  } finally {
-    markOrderPaidHooks.beforeUpdate = null;
-  }
-  const o = await db.order.findUniqueOrThrow({ where: { id: orderId } });
-  assert.equal(o.status, "fulfilled");
-  assert.equal(await db.ticket.count({ where: { eventId: tEventId, wallet: buyer } }), 1);
-});
-
-await test("reverted arriving before its original → tombstone; the original is then never applied", async () => {
-  const { buyer, orderId } = await newTreasuryOrder();
-  const env = tPayment(orderId, buyer);
-  const before = transfers.length;
-  const rv = await webhook({
-    id: `${env.id}:reverted`,
-    kind: "reverted",
-    slot: 100,
-    signature: env.signature,
-    commitment: "finalized",
-    blockTime: null,
-    data: { originalId: env.id },
-  });
-  assert.equal(rv.status, 200, JSON.stringify(rv.json));
-  assert.equal(rv.json.outcome, "ignored:unknown_original");
-  const late = await webhook(env);
-  assert.equal(late.status, 200);
-  assert.equal(late.json.duplicate, true);
-  assert.equal(late.json.outcome, "ignored:reverted_before_delivery");
-  assert.equal((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status, "pending");
-  assert.equal(transfers.length, before, "no NFT for a reverted payment");
+  const r = await webhook(env);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.outcome, "ignored:unsupported_kind");
+  const again = await webhook(env);
+  assert.equal(again.json.duplicate, true);
+  assert.equal(await db.processedChainEvent.count({ where: { id: env.id } }), 1);
+  assert.equal((await webhook({ ...env, id: "bad-kind", kind: "Not A Kind!" })).status, 400);
 });
 
 /* ------------------------------------------------------------------ */
-/* 5. Escrow mode                                                       */
+/* 4. Event creation                                                    */
 /* ------------------------------------------------------------------ */
-console.log("escrow mode");
+console.log("event creation");
+
+await test("collection whose Core update authority is not the host → 400 collection_not_controlled", async () => {
+  const col = newWallet();
+  foreignCollections.set(col, newWallet());
+  const r = await api("POST", "/events", host, eventBody({ priceLamports: 1, collectionAddress: col }));
+  assert.equal(r.status, 400);
+  assert.equal(r.json.error, "collection_not_controlled");
+  assert.equal(await db.event.count({ where: { collectionAddress: col } }), 0);
+});
+
+await test("a legacy sellMode field is ignored: every event is an escrow event", async () => {
+  const r = await api("POST", "/events", host, eventBody({ sellMode: "treasury", collectionAddress: newWallet() }));
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.event.sellMode, undefined);
+  assert.equal(r.json.event.escrowSale, escrow.deriveSalePda(new PublicKey(host), r.json.event.id)[0].toBase58());
+  assert.equal(r.json.escrow.sale, r.json.event.escrowSale);
+  // Let its best-effort watch registration land before later tests inspect watchCalls.
+  await until(() => stub.watchCalls.some((c) => c.body.addresses?.includes(r.json.event.escrowSale)));
+});
+
+/* ------------------------------------------------------------------ */
+/* 5. Escrow sales                                                      */
+/* ------------------------------------------------------------------ */
+console.log("escrow sales");
 
 const eCollection = newWallet();
 stub.synced.add(eCollection);
-const treasuryTransfersBeforeEscrow = transfers.length;
 const ePayout = newWallet();
 let eEventId = "";
 let eSale = "";
@@ -692,7 +490,7 @@ await test("escrow event create derives Sale PDA from host + Event.id and watche
     "POST",
     "/events",
     host,
-    eventBody({ sellMode: "escrow", priceLamports: 7000, collectionAddress: eCollection, payoutWallet: ePayout }),
+    eventBody({ priceLamports: 7000, collectionAddress: eCollection, payoutWallet: ePayout }),
   );
   assert.equal(r.status, 200, JSON.stringify(r.json));
   eEventId = r.json.event.id;
@@ -707,7 +505,9 @@ await test("escrow event create derives Sale PDA from host + Event.id and watche
     priceLamports: 7000,
   });
   await until(() => stub.watchCalls.length > 0);
-  assert.deepEqual(stub.watchCalls[0]!.body, { addresses: [ePayout, eSale], collections: [eCollection] });
+  assert.equal(stub.watchCalls[0]!.auth, `Bearer ${API_TOKEN}`);
+  // Only the Sale PDA + collection: the escrow program itself is always watched.
+  assert.deepEqual(stub.watchCalls[0]!.body, { addresses: [eSale], collections: [eCollection] });
 });
 
 await test("escrow payout is immutable on PATCH", async () => {
@@ -750,7 +550,7 @@ await test("concurrent escrow buyers get different reserved assets + buy ix", as
   ] as const) {
     escrowOrders.set(buyer, r.json);
     const e = r.json.escrow;
-    assert.equal(r.json.payment, null);
+    assert.equal(r.json.payment, undefined);
     assert.equal(e.mode, "escrow");
     assert.equal(e.programId, "8M89GNxqsGKevFWS1CfwsGgcq3iQnon28yKzajYRz8UV");
     assert.equal(e.sale, eSale);
@@ -804,19 +604,38 @@ await test("escrow_purchase webhook → order fulfilled + ticket upserted", asyn
   assert.equal(r.json.outcome, "applied");
   const o = await db.order.findUniqueOrThrow({ where: { id: escrowOrders.get(buyerC).order.id } });
   assert.equal(o.status, "fulfilled");
-  assert.equal(o.paymentSig, buySigC);
-  assert.equal(o.transferSig, buySigC);
+  assert.equal(o.buySig, buySigC);
   const t = await db.ticket.findUniqueOrThrow({ where: { nftMint: o.nftMint! } });
   assert.equal(t.wallet, buyerC);
   assert.equal(t.eventId, eEventId);
-  assert.equal(transfers.length, treasuryTransfersBeforeEscrow, "escrow mode must never use the treasury");
 });
 
 await test("duplicate escrow_purchase → 2xx and no double ticket", async () => {
   const r = await webhook(purchase(buyerC, buySigC));
   assert.equal(r.status, 200);
   assert.equal(r.json.duplicate, true);
+  // Same tx reported under a different ix id is applied idempotently.
+  const r2 = await webhook({ ...purchase(buyerC, buySigC), id: `${buySigC}:7` });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.json.outcome, "applied");
   assert.equal(await db.ticket.count({ where: { eventId: eEventId } }), 1);
+});
+
+await test("a second buy tx naming an already-fulfilled order → ignored, order keeps its tx", async () => {
+  const sig = fakeSig();
+  const r = await webhook(purchase(buyerC, sig));
+  assert.equal(r.status, 200);
+  assert.equal(r.json.outcome, "ignored:order_already_fulfilled");
+  const o = await db.order.findUniqueOrThrow({ where: { id: escrowOrders.get(buyerC).order.id } });
+  assert.equal(o.buySig, buySigC);
+});
+
+await test("/orders/:id/confirm after webhook fulfilment is a no-op", async () => {
+  const o = escrowOrders.get(buyerC);
+  const r = await api("POST", `/orders/${o.order.id}/confirm`, buyerC, { signature: buySigC });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.order.status, "fulfilled");
+  assert.equal(r.json.order.buySig, buySigC);
 });
 
 await test("escrow_purchase for unknown sale / wrong event id → 200 ignored", async () => {
@@ -908,7 +727,7 @@ await test("/confirm escrow fallback: decodes TicketPurchased → fulfilled + ti
   const r = await api("POST", `/orders/${o.order.id}/confirm`, buyerD, { signature: buySigD });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.order.status, "fulfilled");
-  assert.equal(r.json.order.paymentSig, buySigD);
+  assert.equal(r.json.order.buySig, buySigD);
   assert.equal((await db.ticket.findUniqueOrThrow({ where: { nftMint: o.escrow.asset } })).wallet, buyerD);
 });
 
@@ -946,6 +765,99 @@ await test("reverted escrow_purchase → order flagged, ticket not deleted", asy
   const o = await db.order.findUniqueOrThrow({ where: { id: escrowOrders.get(buyerC).order.id } });
   assert.equal(o.failReason, `chain_reverted:${buySigC}:0`);
   assert.ok(await db.ticket.findUnique({ where: { nftMint: o.nftMint! } }));
+});
+
+/** A fresh buyer with a pending order on a freshly deposited asset. */
+async function newEscrowOrder(): Promise<{ buyer: string; orderId: string; asset: string }> {
+  addAsset(eSale, eCollection, `E#x${stub.assets.size}`);
+  const buyer = newWallet();
+  await db.user.create({ data: { wallet: buyer } });
+  const r = await api("POST", `/events/${eEventId}/orders`, buyer);
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  escrowOrders.set(buyer, r.json);
+  return { buyer, orderId: r.json.order.id, asset: r.json.escrow.asset };
+}
+
+await test("concurrent duplicate escrow_purchase deliveries → exactly one applies, one record, one ticket", async () => {
+  const { buyer, orderId, asset } = await newEscrowOrder();
+  const env = purchase(buyer, fakeSig());
+  const [r1, r2] = await Promise.all([webhook(env), webhook(env)]);
+  assert.equal(r1.status, 200, JSON.stringify(r1.json));
+  assert.equal(r2.status, 200, JSON.stringify(r2.json));
+  assert.equal([r1, r2].filter((r) => r.json.duplicate === false).length, 1);
+  assert.equal(await db.processedChainEvent.count({ where: { id: env.id } }), 1);
+  assert.equal(await db.ticket.count({ where: { nftMint: asset } }), 1);
+  assert.equal((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status, "fulfilled");
+});
+
+await test("transient DB failure → 5xx, nothing recorded; redelivery applies once", async () => {
+  const { buyer, orderId } = await newEscrowOrder();
+  const env = purchase(buyer, fakeSig());
+  const delegate = db.event as unknown as { findUnique: (...a: unknown[]) => Promise<unknown> };
+  const original = delegate.findUnique;
+  delegate.findUnique = async () => {
+    throw new Error("simulated database outage");
+  };
+  let r1;
+  try {
+    r1 = await webhook(env);
+  } finally {
+    delegate.findUnique = original;
+  }
+  assert.equal(r1.status, 500, JSON.stringify(r1.json));
+  assert.equal(await db.processedChainEvent.count({ where: { id: env.id } }), 0);
+  assert.equal((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status, "pending");
+  const r2 = await webhook(env);
+  assert.equal(r2.status, 200, JSON.stringify(r2.json));
+  assert.equal(r2.json.outcome, "applied");
+  assert.equal((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status, "fulfilled");
+  assert.equal(await db.processedChainEvent.count({ where: { id: env.id } }), 1);
+});
+
+await test("buy landing after the reservation expired or was cancelled → order still fulfilled (chain is truth)", async () => {
+  for (const failReason of ["reservation_expired", "cancelled"]) {
+    const { buyer, orderId } = await newEscrowOrder();
+    await db.order.update({ where: { id: orderId }, data: { status: "failed", failReason, closedAt: new Date() } });
+    const r = await webhook(purchase(buyer, fakeSig()));
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(r.json.outcome, "applied");
+    const o = await db.order.findUniqueOrThrow({ where: { id: orderId } });
+    assert.deepEqual([o.status, o.failReason], ["fulfilled", null]);
+    assert.equal(await db.ticket.count({ where: { eventId: eEventId, wallet: buyer } }), 1);
+  }
+});
+
+await test("escrow_purchase whose buyer is not the order's buyer → ticket for the real buyer, order untouched", async () => {
+  const { buyer, orderId, asset } = await newEscrowOrder();
+  const other = newWallet();
+  const p = purchase(buyer, fakeSig());
+  const r = await webhook({ ...p, data: { ...p.data, buyer: other } });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.outcome, "ignored:no_matching_order");
+  assert.equal((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status, "pending");
+  assert.equal((await db.ticket.findUniqueOrThrow({ where: { nftMint: asset } })).wallet, other);
+});
+
+await test("reverted arriving before its original → tombstone; the original is then never applied", async () => {
+  const { buyer, orderId, asset } = await newEscrowOrder();
+  const env = purchase(buyer, fakeSig());
+  const rv = await webhook({
+    id: `${env.id}:reverted`,
+    kind: "reverted",
+    slot: 100,
+    signature: env.signature,
+    commitment: "finalized",
+    blockTime: null,
+    data: { originalId: env.id },
+  });
+  assert.equal(rv.status, 200, JSON.stringify(rv.json));
+  assert.equal(rv.json.outcome, "ignored:unknown_original");
+  const late = await webhook(env);
+  assert.equal(late.status, 200);
+  assert.equal(late.json.duplicate, true);
+  assert.equal(late.json.outcome, "ignored:reverted_before_delivery");
+  assert.equal((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status, "pending");
+  assert.equal(await db.ticket.count({ where: { nftMint: asset } }), 0, "no ticket for a reverted buy");
 });
 
 await test("Sale with a different host or payout than the event → 409 sale_mismatch", async () => {
@@ -1012,8 +924,6 @@ await test("failed buy: retry reuses the pending order (re-reserving a sold asse
     const closed = await api("POST", `/orders/${fresh.json.order.id}/cancel`, buyer);
     assert.equal(closed.status, 409);
     assert.equal(closed.json.error, "not_cancellable");
-    const tOrder = await api("POST", `/orders/${tOrderId}/cancel`, buyerA);
-    assert.equal(tOrder.status, 409, "treasury orders are not cancellable");
   } finally {
     saleAccounts.set(eSale, acc);
   }

@@ -95,7 +95,9 @@ pub struct ProcessedTx {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitOutcome {
-    Inserted { events: usize },
+    Inserted {
+        events: usize,
+    },
     AlreadySeen,
     /// The signature was reverted earlier (declared dropped) and has now been
     /// seen on chain again. Flagged `relanded_after_revert` for review.
@@ -488,11 +490,7 @@ impl Store {
         .bind(collection)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(CollectionStatus {
-            collection: collection.to_owned(),
-            watched: row.is_some(),
-            snapshot_slot: row.flatten(),
-        })
+        Ok(CollectionStatus { collection: collection.to_owned(), watched: row.is_some(), snapshot_slot: row.flatten() })
     }
 
     /// Committed signatures flagged for manual review, newest first.

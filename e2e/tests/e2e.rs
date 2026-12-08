@@ -13,6 +13,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    },
     time::Duration,
 };
 
@@ -21,7 +25,7 @@ use serde_json::{Value, json};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use timy_e2e::{
-    chain::{EscrowSale, LAMPORTS_PER_SOL, custom_error, memo_ix, transfer_ix},
+    chain::{EscrowSale, LAMPORTS_PER_SOL, custom_error},
     crosscheck::{self, CrossInput},
     harness::{Harness, HarnessOptions},
     indexer::IndexerApi,
@@ -62,131 +66,6 @@ async fn tx_slot(h: &Harness, sig: &solana_signature::Signature) -> Result<u64> 
     Ok(st.slot)
 }
 
-// ------------------------------------------------------------------ (a)
-
-/// Memo payment → exactly one `payment` webhook with the contract's fields;
-/// underpayment is reported with the real lamports; non-payments emit nothing.
-/// The first delivery is answered 503 to prove the dispatcher retries with the
-/// byte-identical body.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs solana-test-validator + Postgres + indexer binary; run with --ignored"]
-async fn a_memo_payment_webhook() -> Result<()> {
-    let _g = serial().await;
-    let h = Harness::start(HarnessOptions::new("payment")).await?;
-    let chain = &h.chain;
-    let api = &h.indexer.api;
-
-    let payer = chain.funded_keypair(10 * LAMPORTS_PER_SOL).await?;
-    let payout = Keypair::new().pubkey();
-    let unwatched = Keypair::new().pubkey();
-    chain.airdrop(&payout, LAMPORTS_PER_SOL).await?; // keep payout rent-exempt for tiny payments
-    chain.airdrop(&unwatched, LAMPORTS_PER_SOL).await?;
-
-    let w = api.watch(&[payout.to_string()], &[]).await?;
-    assert_eq!(w, json!({ "ok": true, "added": { "addresses": [payout.to_string()], "collections": [] } }));
-    let again = api.watch(&[payout.to_string()], &[]).await?;
-    assert_eq!(again["added"]["addresses"], json!([]), "re-registering is a no-op");
-
-    h.sink.fail_next(1);
-    let p = payer.pubkey();
-    let full = chain.send(&[transfer_ix(&p, &payout, 5_000_000), memo_ix("ord_pay_full_1", &p)], &payer, &[]).await?;
-    // memo first: ixIndex is the index of the transfer (1)
-    let under = chain.send(&[memo_ix("ord_pay_under_2", &p), transfer_ix(&p, &payout, 1_234)], &payer, &[]).await?;
-    // not payments: no memo / memo that is not an order id / unwatched payout
-    let no_memo = chain.send(&[transfer_ix(&p, &payout, 1_000)], &payer, &[]).await?;
-    let bad_memo = chain.send(&[transfer_ix(&p, &payout, 1_000), memo_ix("not an order id!", &p)], &payer, &[]).await?;
-    let unwatched_sig =
-        chain.send(&[transfer_ix(&p, &unwatched, 1_000_000), memo_ix("ord_pay_unwatched", &p)], &payer, &[]).await?;
-
-    h.sink
-        .wait_until("2 accepted payment webhooks", WEBHOOK_WAIT, |ds| accepted_of_kind(ds, "payment").len() >= 2)
-        .await?;
-    // Prove the non-payments were actually *processed* (not just not yet
-    // reached): both touch the watched payout, so they must be in tx_seen
-    // with zero chain events; the unwatched one must be older than a fully
-    // completed poll round.
-    let pool = h.db.pool().await?;
-    let non_payments = [no_memo.to_string(), bad_memo.to_string()];
-    let deadline = std::time::Instant::now() + WEBHOOK_WAIT;
-    loop {
-        let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM tx_seen WHERE signature = ANY($1)")
-            .bind(&non_payments[..])
-            .fetch_one(&pool)
-            .await?;
-        if seen == 2 {
-            break;
-        }
-        ensure!(std::time::Instant::now() < deadline, "indexer never processed the non-payment txs ({seen}/2)");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM chain_events WHERE signature = ANY($1)")
-        .bind(&non_payments[..])
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(events, 0, "processed non-payments produced no chain events");
-    let unwatched_slot = tx_slot(&h, &unwatched_sig).await?;
-    api.wait_for("a poll round past the unwatched tx", WEBHOOK_WAIT, |api| async move {
-        let hl = api.health().await?;
-        Ok(hl["lastSlot"].as_u64().filter(|s| *s > unwatched_slot))
-    })
-    .await?;
-    // The outbox has nothing pending, so every webhook that will ever exist was sent.
-    api.wait_for("outbox drained", WEBHOOK_WAIT, |_| {
-        let pool = pool.clone();
-        async move {
-            let n: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM outbox WHERE delivered_at IS NULL AND cancelled_at IS NULL")
-                    .fetch_one(&pool)
-                    .await?;
-            Ok((n == 0).then_some(()))
-        }
-    })
-    .await?;
-    let ds = h.sink.deliveries();
-
-    let payments = accepted_of_kind(&ds, "payment");
-    let expected_ids = BTreeSet::from([format!("{full}:0"), format!("{under}:1")]);
-    assert_eq!(payments.keys().cloned().collect::<BTreeSet<_>>(), expected_ids);
-    for sig in [no_memo, bad_memo, unwatched_sig] {
-        assert!(ds.iter().all(|d| d.signature() != sig.to_string()), "no webhook for non-payment {sig}");
-    }
-    assert!(ds.iter().all(|d| d.signature_ok), "every delivery carries a valid HMAC");
-
-    let d = &payments[&format!("{full}:0")];
-    assert_envelope(d, "payment", &full.to_string(), 0);
-    assert_eq!(d.json.as_ref().unwrap()["slot"], tx_slot(&h, &full).await?);
-    assert_eq!(
-        d.data(),
-        &json!({ "orderId": "ord_pay_full_1", "payer": p.to_string(), "payTo": payout.to_string(), "lamports": "5000000" })
-    );
-    let u = &payments[&format!("{under}:1")];
-    assert_envelope(u, "payment", &under.to_string(), 1);
-    assert_eq!(u.data()["lamports"], "1234", "underpayment is reported as-is");
-    assert_eq!(u.data()["orderId"], "ord_pay_under_2");
-
-    // Exactly one 503 was answered; its retry carried the byte-identical body.
-    let rejected: Vec<&Delivery> = ds.iter().filter(|d| d.status == 503).collect();
-    assert_eq!(rejected.len(), 1);
-    let retried = ds.iter().find(|d| d.accepted() && d.id() == rejected[0].id()).expect("retried after 503");
-    assert_eq!(retried.body, rejected[0].body);
-    for (id, v) in h.sink.accepted_by_id() {
-        assert_eq!(v.len(), 1, "{id} accepted more than once");
-    }
-
-    // Read API.
-    let evs = api.order_events("ord_pay_full_1").await?;
-    assert_eq!(evs.len(), 1);
-    assert_eq!(evs[0]["id"], format!("{full}:0"));
-    assert_eq!(evs[0]["reverted"], false);
-    assert_eq!(evs[0]["data"], *d.data());
-    assert!(api.order_events("ord_pay_unwatched").await?.is_empty());
-
-    let metrics = api.metrics().await?;
-    assert!(metrics.contains(r#"indexer_events_emitted_total{kind="payment"} 2"#), "metrics:\n{metrics}");
-
-    h.teardown().await
-}
-
 // ------------------------------------------------------------------ (b)
 
 /// Escrow: create collection + assets, create_sale, deposit, buy, withdraw →
@@ -204,11 +83,14 @@ async fn b_escrow_flow() -> Result<()> {
     let es = EscrowSale::create(chain, 3, price, 0).await?;
     let host = es.host.pubkey();
     let c = es.collection.to_string();
-    let w = api.watch(&[es.payout.to_string()], std::slice::from_ref(&c)).await?;
-    assert_eq!(w["added"]["collections"], json!([c]));
+    let sale_s = es.sale.to_string();
+    let w = api.watch(std::slice::from_ref(&sale_s), std::slice::from_ref(&c)).await?;
+    assert_eq!(w, json!({ "ok": true, "added": { "addresses": [sale_s], "collections": [c] } }));
+    let again = api.watch(std::slice::from_ref(&sale_s), std::slice::from_ref(&c)).await?;
+    assert_eq!(again["added"], json!({ "addresses": [], "collections": [] }), "re-registering is a no-op");
 
     // Initial getProgramAccounts snapshot: all 3 assets owned by the host.
-    let (host_s, sale_s) = (host.to_string(), es.sale.to_string());
+    let host_s = host.to_string();
     wait_items(
         api,
         "snapshot: 3 assets owned by host",
@@ -220,6 +102,9 @@ async fn b_escrow_flow() -> Result<()> {
     )
     .await?;
 
+    // The server answers the first webhook with 503: the dispatcher must retry
+    // it with the byte-identical body.
+    h.sink.fail_next(1);
     let dep = es.deposit(chain, &es.assets).await?;
     assert_eq!(dep.len(), 1, "3 deposits fit into one tx");
     let ds =
@@ -344,6 +229,9 @@ async fn b_escrow_flow() -> Result<()> {
     let evs = api.order_events(order_id).await?;
     assert_eq!(evs.len(), 1);
     assert_eq!(evs[0]["kind"], "escrow_purchase");
+    assert_eq!(evs[0]["id"], format!("{buy}:0"));
+    assert_eq!(evs[0]["reverted"], false);
+    assert_eq!(evs[0]["data"], *p.data());
     assert!(api.asset(&Keypair::new().pubkey().to_string()).await?.is_none(), "unknown asset → 404");
 
     // A doomed buy of the same asset lands on chain (skip preflight) and fails
@@ -391,99 +279,130 @@ async fn b_escrow_flow() -> Result<()> {
     let by_id = h.sink.accepted_by_id();
     assert_eq!(by_id.len(), 5, "3 deposits + 1 purchase + 1 withdraw: {:?}", by_id.keys());
     assert!(by_id.values().all(|v| v.len() == 1), "no duplicate deliveries");
+    assert!(all.iter().all(|d| d.signature_ok), "every delivery carries a valid HMAC");
+    // Exactly one 503 was answered; its retry carried the byte-identical body.
+    let rejected: Vec<&Delivery> = all.iter().filter(|d| d.status == 503).collect();
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(by_id[rejected[0].id()][0].body, rejected[0].body, "retry after 503 is byte-identical");
+    assert!(api.order_events("ord_esc_fail_2").await?.is_empty(), "failed buy has no events");
     let outbox_pending: i64 =
         sqlx::query_scalar("SELECT count(*) FROM outbox WHERE delivered_at IS NULL").fetch_one(&pool).await?;
     assert_eq!(outbox_pending, 0);
     pool.close().await;
+
+    let metrics = h.indexer.api.metrics().await?;
+    for (kind, n) in [("deposit", 3), ("escrow_purchase", 1), ("withdraw", 1), ("reverted", 0)] {
+        let line = format!(r#"indexer_events_emitted_total{{kind="{kind}"}} {n}"#);
+        assert!(metrics.lines().any(|l| l == line), "missing `{line}` in metrics:\n{metrics}");
+    }
+    assert!(!metrics.contains(r#"kind="payment""#), "no legacy payment kind");
 
     h.teardown().await
 }
 
 // ------------------------------------------------------------------ (c)
 
-/// `kill -9` mid-stream: payments keep landing while the indexer is dead; after
-/// a restart on the same DB every payment is delivered, under exactly one
-/// event id each, none lost. A second, graceful restart re-delivers nothing.
+/// `kill -9` mid-stream: escrow buys keep landing while the indexer is dead;
+/// after a restart on the same DB every purchase is delivered, under exactly
+/// one event id each, none lost — including the POST that was in flight at
+/// kill time. A second, graceful restart re-delivers nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs solana-test-validator + Postgres + indexer binary; run with --ignored"]
 async fn c_crash_recovery() -> Result<()> {
-    const BEFORE: usize = 15; // sent while the indexer runs (killed part-way through)
-    const DURING: usize = 10; // sent while it is dead
+    const BEFORE: usize = 15; // bought while the indexer runs (killed part-way through)
+    const DURING: usize = 10; // bought while it is dead
+    const TOTAL: usize = BEFORE + DURING;
     let _g = serial().await;
     let mut opts = HarnessOptions::new("crash");
     opts.poll_interval_ms = 1_000;
     let mut h = Harness::start(opts).await?;
     let chain = h.chain.clone();
 
-    let payer = chain.funded_keypair(20 * LAMPORTS_PER_SOL).await?;
-    let payout = Keypair::new().pubkey();
-    chain.airdrop(&payout, LAMPORTS_PER_SOL).await?;
-    h.indexer.api.watch(&[payout.to_string()], &[]).await?;
+    // One sale with TOTAL deposited tickets; the stream is TOTAL sequential buys
+    // (max_per_wallet = 0: one buyer may buy them all).
+    let es = Arc::new(EscrowSale::create(&chain, TOTAL, LAMPORTS_PER_SOL / 1_000, 0).await?);
+    h.indexer.api.watch(&[es.sale.to_string()], &[]).await?;
+    es.deposit(&chain, &es.assets).await?;
+    let ds = h
+        .sink
+        .wait_until("all deposit webhooks", WEBHOOK_WAIT, |ds| accepted_of_kind(ds, "deposit").len() >= TOTAL)
+        .await?;
+    let deposit_ids: BTreeSet<String> = accepted_of_kind(&ds, "deposit").into_keys().collect();
+    assert_eq!(deposit_ids.len(), TOTAL);
 
+    let buyer = Arc::new(chain.funded_keypair(5 * LAMPORTS_PER_SOL).await?);
     let order = |i: usize| format!("ord_crash_{i:03}");
-    let payer = std::sync::Arc::new(payer);
-    let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sent = Arc::new(AtomicUsize::new(0));
     let sender = {
-        let (chain, payer, sent) = (chain.clone(), payer.clone(), sent.clone());
+        let (chain, es, buyer, sent) = (chain.clone(), es.clone(), buyer.clone(), sent.clone());
         tokio::spawn(async move {
             let mut sigs = Vec::new();
             for i in 0..BEFORE {
-                let p = payer.pubkey();
-                let lamports = 1_000_000 + i as u64;
-                let sig =
-                    chain.send(&[transfer_ix(&p, &payout, lamports), memo_ix(&order(i), &p)], &payer, &[]).await?;
-                sigs.push(sig);
-                sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let ix = es.buy_ix(&buyer.pubkey(), &es.assets[i], &order(i))?;
+                sigs.push(chain.send(&[ix], &buyer, &[]).await?);
+                sent.fetch_add(1, AtomicOrdering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
             anyhow::Ok(sigs)
         })
     };
-    // After a few webhooks, hold the next POST open and kill the indexer
-    // while that delivery is in flight (sent, never acknowledged).
-    h.sink.wait_until("3 payment webhooks", WEBHOOK_WAIT, |ds| accepted_of_kind(ds, "payment").len() >= 3).await?;
+    // After a few purchase webhooks, hold the next POST open and kill the
+    // indexer while that delivery is in flight (sent, never acknowledged).
+    h.sink
+        .wait_until("3 purchase webhooks", WEBHOOK_WAIT, |ds| accepted_of_kind(ds, "escrow_purchase").len() >= 3)
+        .await?;
     h.sink.hold_next(1);
     let ds =
         h.sink.wait_until("a delivery held in flight", WEBHOOK_WAIT, |ds| ds.iter().any(|d| d.status == HELD)).await?;
-    let held_id = ds.iter().find(|d| d.status == HELD).map(|d| d.id().to_owned()).expect("held");
-    let sent_at_kill = sent.load(std::sync::atomic::Ordering::SeqCst);
+    let held = ds.iter().find(|d| d.status == HELD).expect("held").clone();
+    let held_id = held.id().to_owned();
+    let sent_at_kill = sent.load(AtomicOrdering::SeqCst);
     h.indexer.kill9().await?;
     let delivered_before_kill = h.sink.accepted_by_id().len();
     // Guard: the kill really happened mid-stream — the sender had not finished
-    // (`sent` lags confirmation, so it can only under-count), and at least one
+    // (`sent` lags confirmation, so it can only under-count), and a purchase
     // delivery was in flight and unacknowledged (the held POST).
     ensure!(sent_at_kill < BEFORE, "sender had already finished ({sent_at_kill}/{BEFORE}) at kill time");
+    ensure!(held.kind() == "escrow_purchase", "held delivery is a purchase, got {}", held.kind());
     ensure!(!h.sink.accepted_by_id().contains_key(&held_id), "held delivery must not count as accepted");
     let mut sigs = sender.await??;
-    for i in BEFORE..BEFORE + DURING {
-        let p = payer.pubkey();
-        sigs.push(
-            chain.send(&[transfer_ix(&p, &payout, 1_000_000 + i as u64), memo_ix(&order(i), &p)], &payer, &[]).await?,
-        );
+    for i in BEFORE..TOTAL {
+        sigs.push(chain.send(&[es.buy_ix(&buyer.pubkey(), &es.assets[i], &order(i))?], &buyer, &[]).await?);
     }
     println!(
-        "killed indexer after {delivered_before_kill} deliveries ({sent_at_kill}/{BEFORE} sent, {held_id} in flight); restarting"
+        "killed indexer after {delivered_before_kill} deliveries ({sent_at_kill}/{BEFORE} bought, {held_id} in flight); restarting"
     );
 
     h.indexer.restart().await?;
-    let total = BEFORE + DURING;
     h.sink
-        .wait_until("all payments after restart", Duration::from_secs(60), |ds| {
-            accepted_of_kind(ds, "payment").len() >= total
+        .wait_until("all purchases after restart", Duration::from_secs(60), |ds| {
+            accepted_of_kind(ds, "escrow_purchase").len() >= TOTAL
         })
         .await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     let by_id = h.sink.accepted_by_id();
-    let expected: BTreeMap<String, String> =
-        sigs.iter().enumerate().map(|(i, s)| (format!("{s}:0"), order(i))).collect();
-    assert_eq!(by_id.keys().cloned().collect::<BTreeSet<_>>(), expected.keys().cloned().collect(), "id set");
+    // purchase id -> (order id, asset)
+    let expected: BTreeMap<String, (String, String)> =
+        sigs.iter().enumerate().map(|(i, s)| (format!("{s}:0"), (order(i), es.assets[i].to_string()))).collect();
+    let mut all_expected: BTreeSet<String> = expected.keys().cloned().collect();
+    all_expected.extend(deposit_ids.iter().cloned());
+    assert_eq!(
+        by_id.keys().cloned().collect::<BTreeSet<_>>(),
+        all_expected,
+        "id set: every purchase + deposit, nothing else"
+    );
     let mut orders_seen = HashSet::new();
     let mut redelivered = 0;
     for (id, v) in &by_id {
         let d = &v[0];
-        assert_eq!(d.data()["orderId"], expected[id]);
-        assert!(orders_seen.insert(expected[id].clone()), "order delivered under two ids");
+        if let Some((order_id, asset)) = expected.get(id) {
+            assert_eq!(d.kind(), "escrow_purchase");
+            assert_eq!(d.data()["orderId"], *order_id);
+            assert_eq!(d.data()["asset"], *asset);
+            assert_eq!(d.data()["buyer"], buyer.pubkey().to_string());
+            assert!(orders_seen.insert(order_id.clone()), "order delivered under two ids");
+        }
         // At-least-once across a SIGKILL (POST done, commit lost): the server
         // dedupes by id; the body must be byte-identical.
         if v.len() > 1 {
@@ -491,18 +410,23 @@ async fn c_crash_recovery() -> Result<()> {
             assert!(v.iter().all(|x| x.body == d.body), "{id}: redelivered body differs");
         }
     }
+    assert_eq!(orders_seen.len(), TOTAL);
     assert!(by_id.contains_key(&held_id), "the POST in flight at kill time was redelivered and accepted");
+    assert_eq!(by_id[&held_id][0].body, held.body, "redelivery of the in-flight POST is byte-identical");
     println!("ids: {} distinct, {} redeliveries of an already-POSTed id across the kill", by_id.len(), redelivered);
     assert!(redelivered <= 32, "redeliveries bounded by one dispatcher batch, got {redelivered}");
 
+    let sale = chain.sale(&es.sale).await?;
+    assert_eq!((sale.listed, sale.sold), (TOTAL as u32, TOTAL as u32));
     let pool = h.db.pool().await?;
-    let (events, pending): (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM chain_events WHERE kind = 'payment'),
+    let (purchases, deposits, pending): (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM chain_events WHERE kind = 'escrow_purchase'),
+                (SELECT count(*) FROM chain_events WHERE kind = 'deposit'),
                 (SELECT count(*) FROM outbox WHERE delivered_at IS NULL)",
     )
     .fetch_one(&pool)
     .await?;
-    assert_eq!((events, pending), (total as i64, 0));
+    assert_eq!((purchases, deposits, pending), (TOTAL as i64, TOTAL as i64, 0));
     pool.close().await;
 
     // Graceful restart: nothing is re-sent.
@@ -519,10 +443,11 @@ async fn c_crash_recovery() -> Result<()> {
 
 // ------------------------------------------------------------------ (d)
 
-/// Commitment (contract §2 "Indexer wire details"): an event is POSTed once,
-/// labelled `confirmed`; the finalizer later promotes it to `finalized` in the
-/// DB and `GET /v1/orders/:id/events`, without re-sending it. An indexer that
-/// first sees the tx after it finalized labels it `finalized`.
+/// Commitment (contract §2 "Indexer wire details"): an escrow purchase is
+/// POSTed once, labelled `confirmed`; the finalizer later promotes it to
+/// `finalized` in the DB and `GET /v1/orders/:id/events`, without re-sending
+/// it. An indexer that first sees the tx after it finalized labels it
+/// `finalized`, with every other envelope field identical.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs solana-test-validator + Postgres + indexer binary; run with --ignored"]
 async fn d_finalization() -> Result<()> {
@@ -531,19 +456,19 @@ async fn d_finalization() -> Result<()> {
     let chain = &h.chain;
     let api = &h.indexer.api;
 
-    let payer = chain.funded_keypair(5 * LAMPORTS_PER_SOL).await?;
-    let payout = Keypair::new().pubkey();
-    chain.airdrop(&payout, LAMPORTS_PER_SOL).await?;
-    api.watch(&[payout.to_string()], &[]).await?;
-
-    let p = payer.pubkey();
-    let sig = chain.send(&[transfer_ix(&p, &payout, 2_000_000), memo_ix("ord_final_1", &p)], &payer, &[]).await?;
+    let es = EscrowSale::create(chain, 1, LAMPORTS_PER_SOL / 100, 0).await?;
+    api.watch(&[es.sale.to_string()], &[]).await?;
+    let dep = es.deposit(chain, &es.assets).await?;
+    let dep_id = format!("{}:0", dep[0]);
+    let buyer = chain.funded_keypair(LAMPORTS_PER_SOL).await?;
+    let sig = chain.send(&[es.buy_ix(&buyer.pubkey(), &es.assets[0], "ord_final_1")?], &buyer, &[]).await?;
     let id = format!("{sig}:0");
     let ds = h
         .sink
-        .wait_until("payment webhook", WEBHOOK_WAIT, |ds| ds.iter().any(|d| d.accepted() && d.id() == id))
+        .wait_until("purchase webhook", WEBHOOK_WAIT, |ds| ds.iter().any(|d| d.accepted() && d.id() == id))
         .await?;
     let first = ds.iter().find(|d| d.id() == id).unwrap().clone();
+    assert_eq!(first.kind(), "escrow_purchase");
     assert_eq!(first.json.as_ref().unwrap()["commitment"], "confirmed");
 
     let ev: Value = api
@@ -553,6 +478,7 @@ async fn d_finalization() -> Result<()> {
         })
         .await?;
     assert_eq!(ev["id"], id);
+    assert_eq!(ev["kind"], "escrow_purchase");
     assert_eq!(ev["reverted"], false);
     let finalized_status = chain
         .rpc
@@ -575,15 +501,18 @@ async fn d_finalization() -> Result<()> {
     assert_eq!((tx_commitment.as_str(), finalized_at_set, ev_commitment.as_str()), ("finalized", true, "finalized"));
     pool.close().await;
 
-    // Promotion is not re-sent (same id; the server dedupes by id anyway).
+    // Promotion is not re-sent (same id; the server dedupes by id anyway):
+    // one POST for the deposit, one for the purchase, nothing else.
     tokio::time::sleep(Duration::from_secs(6)).await; // > one finalizer interval
     let all = h.sink.deliveries();
-    assert_eq!(all.len(), 1, "exactly one POST in total: {:?}", all.iter().map(Delivery::id).collect::<Vec<_>>());
+    let ids: Vec<&str> = all.iter().map(Delivery::id).collect();
+    assert_eq!(ids.len(), 2, "exactly one POST per event: {ids:?}");
+    assert_eq!(ids.iter().copied().collect::<BTreeSet<_>>(), BTreeSet::from([dep_id.as_str(), id.as_str()]));
 
     // A fresh indexer (own DB) backfilling the already-finalized tx labels it finalized.
     let late = h.start_extra_indexer("late").await?;
-    late.indexer.api.watch(&[payout.to_string()], &[]).await?;
-    let lds = late.sink.wait_until("backfilled payment", WEBHOOK_WAIT, |ds| ds.iter().any(|d| d.id() == id)).await?;
+    late.indexer.api.watch(&[es.sale.to_string()], &[]).await?;
+    let lds = late.sink.wait_until("backfilled purchase", WEBHOOK_WAIT, |ds| ds.iter().any(|d| d.id() == id)).await?;
     let backfilled = lds.iter().find(|d| d.id() == id).unwrap();
     assert!(backfilled.signature_ok);
     let (a, b) = (first.json.unwrap(), backfilled.json.clone().unwrap());

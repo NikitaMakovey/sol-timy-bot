@@ -31,7 +31,22 @@ Event** screen, avatars on the **Profile** screen.
 | `timy-logo-icon.png` | App icon / logo mark (1:1) |
 | `timy-title-card.png` | Presentation cover / title slide (16:9) |
 
+### `nft/` — ticket NFT art ("World Cup Party" soccer balls, 1:1)
+| File | Ball |
+|---|---|
+| `classic-ball.png` | Classic Telstar |
+| `golden-trophy-ball.png` | Golden Trophy |
+| `samba-ball.png` | Samba |
+| `albiceleste-ball.png` | Albiceleste |
+| `neon-disco-ball.png` | Neon Disco |
+| `flame-ball.png` | Fireball |
+
+Artwork only — `npm run seed:collection` mints placeholder-metadata Core assets
+and does not upload these. Use them as asset images if you host your own
+metadata JSON.
+
 ## Demo flow reminder
-1. **Host** connects wallet → set Profile (use a host avatar) → Create Event (use a banner).
+1. **Host** connects wallet → set Profile (use a host avatar) → Create Event (use a banner)
+   → sign the escrow sale → deposit ticket NFTs from the dashboard.
 2. **Participant** (2nd wallet) sets Profile (use a participant avatar) → buys ticket.
 3. Page unlocks with the rotating ticket QR; **Host → Scanner** checks them in.

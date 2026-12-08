@@ -144,7 +144,6 @@ export function toAssetInfo(dto: IndexerAssetDto): AssetInfo {
     collection: dto.collection ?? null,
     standard: dto.standard === "core" ? "core" : "tm",
     compressed: Boolean(dto.compressed),
-    programmable: Boolean(dto.programmable),
   };
 }
 

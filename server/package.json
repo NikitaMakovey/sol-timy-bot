@@ -11,7 +11,6 @@
     "db:setup": "prisma migrate dev --name init --skip-seed",
     "db:generate": "prisma generate",
     "seed:collection": "tsx scripts/seed-demo-collection.ts",
-    "e2e": "tsx scripts/e2e-smoke.ts",
     "test:chain-events": "tsx scripts/integration-chain-events.ts"
   },
   "dependencies": {
@@ -22,9 +21,7 @@
     "@metaplex-foundation/mpl-core": "^1.10.0",
     "@metaplex-foundation/umi": "^1.5.1",
     "@metaplex-foundation/umi-bundle-defaults": "^1.5.1",
-    "@metaplex-foundation/umi-web3js-adapters": "^1.5.1",
     "@prisma/client": "6.19.3",
-    "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^1.98.4",
     "bs58": "^6.0.0",
     "dotenv": "^16.4.5",

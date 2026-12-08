@@ -10,18 +10,14 @@ use serde_json::Value;
 use timy_indexer::{
     chain::SignatureStatus,
     decoder::escrow::encode,
-    fake::{BuiltTx, FakeChain, TxBuilder, random_pubkey},
+    fake::{FakeChain, TxBuilder, random_pubkey},
     finalizer::Finalizer,
     ingest::WatchSets,
     store::{AssetBatch, AssetRow, CommitOutcome, WatchKind},
 };
 use tokio_util::sync::CancellationToken;
 
-use common::{ESCROW, indexer};
-
-fn payment_tx(slot: u64, payer: &str, payout: &str, order: &str, lamports: u64) -> BuiltTx {
-    TxBuilder::new(slot, payer).transfer(payer, payout, lamports).memo(order).build()
-}
+use common::{ESCROW, buy_builder, buy_tx, indexer};
 
 async fn bodies(db: &common::TestDb) -> Vec<Value> {
     let rows: Vec<String> =
@@ -35,11 +31,10 @@ async fn reprocessing_is_idempotent() {
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
     let h = indexer(&db.store, chain.clone(), 1000);
-    let (payer, payout) = (random_pubkey(), random_pubkey());
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
-    db.store.watch(ESCROW, WatchKind::Program).await.unwrap();
+    let (buyer, sale) = (random_pubkey(), random_pubkey());
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
 
-    let tx = payment_tx(100, &payer, &payout, "order0001", 1_000);
+    let tx = buy_tx(100, &buyer, &sale, "order0001", 1_000);
     chain.push_tx(&tx);
     let cancel = CancellationToken::new();
     let s = h.indexer.poll_all(&cancel).await.unwrap();
@@ -67,19 +62,20 @@ async fn reprocessing_is_idempotent() {
     assert_eq!((s.signatures, s.new_transactions), (1, 0));
     // 3) direct re-processing
     let sets = WatchSets::from_watched(&db.store.watched().await.unwrap());
-    let outcome = h.indexer.process_signature(&payout, &tx.signature_info(), &sets).await.unwrap();
+    let outcome = h.indexer.process_signature(&sale, &tx.signature_info(), &sets).await.unwrap();
     assert_eq!(outcome, CommitOutcome::AlreadySeen);
     assert_eq!(snapshot().await, (1, 1, 1));
     // getTransaction was only needed the first time
     assert_eq!(chain.get_transaction_calls.load(Ordering::SeqCst), 1);
     // cursor restored
-    let w = db.store.watched_one(&payout).await.unwrap().unwrap();
+    let w = db.store.watched_one(&sale).await.unwrap().unwrap();
     assert_eq!(w.cursor_signature.as_deref(), Some(tx.signature.as_str()));
 
     let b = bodies(&db).await;
     assert_eq!(b[0]["id"], format!("{}:0", tx.signature));
-    assert_eq!(b[0]["kind"], "payment");
-    assert_eq!(b[0]["data"]["lamports"], "1000");
+    assert_eq!(b[0]["kind"], "escrow_purchase");
+    assert_eq!(b[0]["data"]["priceLamports"], "1000");
+    assert_eq!(b[0]["data"]["sale"], sale);
     assert_eq!(b[0]["data"]["orderId"], "order0001");
     assert_eq!(h.metrics.tx_processed.get(), 1);
     db.cleanup().await;
@@ -91,19 +87,38 @@ async fn same_signature_from_two_watched_addresses_is_emitted_once() {
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
     let h = indexer(&db.store, chain.clone(), 1000);
-    let (payer, payout_a, payout_b) = (random_pubkey(), random_pubkey(), random_pubkey());
-    db.store.watch(&payout_a, WatchKind::Address).await.unwrap();
-    db.store.watch(&payout_b, WatchKind::Address).await.unwrap();
-    let tx =
-        TxBuilder::new(7, &payer).transfer(&payer, &payout_a, 5).transfer(&payer, &payout_b, 6).memo("ord").build();
+    let (buyer, sale_a, sale_b, payout, coll) =
+        (random_pubkey(), random_pubkey(), random_pubkey(), random_pubkey(), random_pubkey());
+    let (asset_a, asset_b) = (random_pubkey(), random_pubkey());
+    db.store.watch(ESCROW, WatchKind::Program).await.unwrap();
+    db.store.watch(&sale_a, WatchKind::Address).await.unwrap();
+    db.store.watch(&sale_b, WatchKind::Address).await.unwrap();
+    // One tx buying from two sales: seen via the program and both sale PDAs.
+    let tx = TxBuilder::new(7, &buyer)
+        .escrow_ix(
+            ESCROW,
+            &[&sale_a, &asset_a, &payout],
+            &[&coll],
+            &[encode::ticket_purchased(&sale_a, &[1; 32], &asset_a, &buyer, &payout, 5, "ord", 1)],
+        )
+        .escrow_ix(
+            ESCROW,
+            &[&sale_b, &asset_b, &payout],
+            &[&coll],
+            &[encode::ticket_purchased(&sale_b, &[2; 32], &asset_b, &buyer, &payout, 6, "ord", 1)],
+        )
+        .build();
     chain.push_tx(&tx);
 
-    h.indexer.poll_all(&CancellationToken::new()).await.unwrap();
+    let s = h.indexer.poll_all(&CancellationToken::new()).await.unwrap();
+    assert_eq!((s.signatures, s.new_transactions, s.events), (3, 1, 2));
     assert_eq!(db.count("SELECT count(*) FROM tx_seen").await, 1);
-    // one payment per payout wallet, distinct ids
-    let ids: Vec<String> = bodies(&db).await.iter().map(|b| b["id"].as_str().unwrap().to_owned()).collect();
+    // one purchase per escrow instruction, distinct ids, each POSTed once
+    let b = bodies(&db).await;
+    let ids: Vec<String> = b.iter().map(|b| b["id"].as_str().unwrap().to_owned()).collect();
     assert_eq!(ids, vec![format!("{}:0", tx.signature), format!("{}:1", tx.signature)]);
-    for a in [&payout_a, &payout_b] {
+    assert_eq!((b[0]["data"]["sale"].as_str(), b[1]["data"]["sale"].as_str()), (Some(&*sale_a), Some(&*sale_b)));
+    for a in [ESCROW, &sale_a, &sale_b] {
         assert_eq!(
             db.store.watched_one(a).await.unwrap().unwrap().cursor_signature.as_deref(),
             Some(tx.signature.as_str())
@@ -117,13 +132,13 @@ async fn same_signature_from_two_watched_addresses_is_emitted_once() {
 async fn cursor_resumes_after_crash_without_loss_or_duplicates() {
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
-    let (payer, payout) = (random_pubkey(), random_pubkey());
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
+    let (buyer, sale) = (random_pubkey(), random_pubkey());
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
 
-    // 25 payments; a failed tx in the middle (recorded, never emitted).
+    // 25 buys; a failed tx in the middle (recorded, never emitted).
     let mut txs = Vec::new();
     for i in 0..25u64 {
-        let b = TxBuilder::new(1_000 + i, &payer).transfer(&payer, &payout, 10 + i).memo(&format!("order{i:04}"));
+        let b = buy_builder(1_000 + i, &buyer, &sale, &format!("order{i:04}"), 10 + i);
         let tx = if i == 5 { b.failed().build() } else { b.build() };
         chain.push_tx(&tx);
         txs.push(tx);
@@ -139,7 +154,7 @@ async fn cursor_resumes_after_crash_without_loss_or_duplicates() {
         // The process "dies" here: the Indexer and its in-memory state are dropped.
     }
     assert_eq!(db.count("SELECT count(*) FROM tx_seen").await, crash_at as i64);
-    let w = db.store.watched_one(&payout).await.unwrap().unwrap();
+    let w = db.store.watched_one(&sale).await.unwrap().unwrap();
     assert_eq!(w.cursor_signature.as_deref(), Some(txs[crash_at - 1].signature.as_str()));
     assert_eq!(w.cursor_slot, Some(1_000 + crash_at as u64 - 1));
 
@@ -169,7 +184,7 @@ async fn cursor_resumes_after_crash_without_loss_or_duplicates() {
         sqlx::query_scalar("SELECT order_id FROM chain_events ORDER BY slot").fetch_all(db.store.pool()).await.unwrap();
     let expected: Vec<String> = (0..25).filter(|i| *i != 5).map(|i| format!("order{i:04}")).collect();
     assert_eq!(orders, expected, "oldest-first, no gaps, no duplicates");
-    let w = db.store.watched_one(&payout).await.unwrap().unwrap();
+    let w = db.store.watched_one(&sale).await.unwrap().unwrap();
     assert_eq!(w.cursor_signature.as_deref(), Some(txs[24].signature.as_str()));
     db.cleanup().await;
 }
@@ -284,12 +299,12 @@ async fn finalizer_promotes_and_reverts() {
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
     let h = indexer(&db.store, chain.clone(), 1000);
-    let (payer, payout) = (random_pubkey(), random_pubkey());
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
+    let (buyer, sale) = (random_pubkey(), random_pubkey());
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
 
-    let keep = payment_tx(1_000, &payer, &payout, "keep", 1);
-    let dropped = payment_tx(1_001, &payer, &payout, "dropped", 2);
-    let young = payment_tx(1_100, &payer, &payout, "young", 3);
+    let keep = buy_tx(1_000, &buyer, &sale, "keep", 1);
+    let dropped = buy_tx(1_001, &buyer, &sale, "dropped", 2);
+    let young = buy_tx(1_100, &buyer, &sale, "young", 3);
     for t in [&keep, &dropped, &young] {
         chain.push_tx(t);
     }
@@ -349,20 +364,20 @@ async fn revert_rewinds_cursor_to_newest_surviving_signature() {
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
     let h = indexer(&db.store, chain.clone(), 1000);
-    let (payer, payout) = (random_pubkey(), random_pubkey());
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
-    let first = payment_tx(10, &payer, &payout, "o1", 1);
-    let last = payment_tx(11, &payer, &payout, "o2", 1);
+    let (buyer, sale) = (random_pubkey(), random_pubkey());
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
+    let first = buy_tx(10, &buyer, &sale, "o1", 1);
+    let last = buy_tx(11, &buyer, &sale, "o2", 1);
     chain.push_tx(&first);
     chain.push_tx(&last);
     h.indexer.poll_all(&CancellationToken::new()).await.unwrap();
     assert_eq!(
-        db.store.watched_one(&payout).await.unwrap().unwrap().cursor_signature.as_deref(),
+        db.store.watched_one(&sale).await.unwrap().unwrap().cursor_signature.as_deref(),
         Some(last.signature.as_str())
     );
 
     db.store.revert_signature(&last.signature).await.unwrap();
-    let w = db.store.watched_one(&payout).await.unwrap().unwrap();
+    let w = db.store.watched_one(&sale).await.unwrap().unwrap();
     assert_eq!((w.cursor_signature.as_deref(), w.cursor_slot), (Some(first.signature.as_str()), Some(10)));
     db.cleanup().await;
 }

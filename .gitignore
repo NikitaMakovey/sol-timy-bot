@@ -5,11 +5,12 @@ dist/
 *.tsbuildinfo
 .DS_Store
 
+# never commit local keypairs (e.g. old dev keys left in server/.keys/)
+.keys/
+
 # runtime data
 server/uploads/
 server/prisma/dev.db*
-server/.keys/
-server/seed-output.json
 
 # logs
 *.log

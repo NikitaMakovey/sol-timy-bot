@@ -4,6 +4,7 @@
 
 # ---- config (override on the CLI: `make seed HOST=... COUNT=12`) ------------
 HOST  ?=
+PAYER ?=
 COUNT ?= 8
 NAME  ?= SolTimy Demo Tickets
 
@@ -16,6 +17,8 @@ PG_TEST_CONTAINER ?= timy-pg-test
 PG_TEST_PORT      ?= 55432
 PG_TEST_IMAGE     ?= postgres:17
 TEST_DATABASE_URL ?= postgres://postgres:postgres@127.0.0.1:$(PG_TEST_PORT)/postgres
+# Admin URL the e2e harness / loadgen use to create their throwaway databases.
+E2E_PG_ADMIN_URL  ?= $(TEST_DATABASE_URL)
 # Load test: extra loadgen flags and report path. The default does NOT overwrite the
 # checked-in docs/loadtest-results.md; pass LOADTEST_OUT=docs/loadtest-results.md to do so.
 LOADGEN_ARGS ?=
@@ -31,7 +34,7 @@ help: ## Show this help
 	@echo ""
 	@echo "Common flows:"
 	@echo "  make setup                      # install deps + create the DB + .env files"
-	@echo "  make seed HOST=<PHANTOM_PUBKEY> # dev-only: mint a demo collection on Devnet"
+	@echo "  make seed HOST=<PHANTOM_PUBKEY> # dev-only: mint a demo Core collection to HOST on Devnet"
 	@echo "  make dev                        # run server (:8787) + web (:5173)"
 	@echo "  make up                         # same, but in Docker (kept alive)"
 	@echo "  make up-indexer                 # Docker stack + Postgres + Rust chain indexer"
@@ -43,8 +46,8 @@ help: ## Show this help
 # ============================================================================
 
 .PHONY: install
-install: ## Install all workspace dependencies
-	npm install
+install: ## Install all workspace dependencies from yarn.lock
+	yarn install --frozen-lockfile
 
 server/.env: server/.env.example ## Create server/.env from the example
 	cp server/.env.example server/.env
@@ -64,9 +67,9 @@ setup: install env db ## One-shot: deps + .env files + database
 	@echo "\n✅ Setup complete. Next: make seed HOST=<YOUR_PHANTOM_ADDRESS>, then make dev"
 
 .PHONY: seed
-seed: ## Dev-only: mint a demo Devnet collection (requires HOST=<pubkey>, ~0.2 devnet SOL)
+seed: ## Dev-only: mint a demo Core collection + assets to HOST on Devnet (HOST=<pubkey> [PAYER=<keypair.json>])
 	@test -n "$(HOST)" || { echo "❌ HOST is required, e.g. make seed HOST=<YOUR_PHANTOM_ADDRESS>"; exit 1; }
-	npm run seed:collection -w server -- --host $(HOST) --count $(COUNT) --name "$(NAME)"
+	npm run seed:collection -w server -- --host $(HOST) --count $(COUNT) --name "$(NAME)" $(if $(PAYER),--payer $(PAYER),)
 
 .PHONY: dev
 dev: ## Run server + web in watch mode
@@ -84,13 +87,13 @@ web: ## Run only the web app (:5173)
 build: ## Type-check + build both apps
 	npm run build
 
-.PHONY: server-e2e
-server-e2e: ## TS end-to-end test of the API (needs a running server + seeded collection)
-	npm run e2e -w server
+.PHONY: server-test
+server-test: ## Hermetic server integration test (webhook, escrow orders, encodings)
+	npm run test:chain-events -w server
 
-.PHONY: smoke
-smoke: ## Quick API smoke test (needs a running server)
-	cd server && npx tsx scripts/local-smoke.ts
+.PHONY: web-test
+web-test: ## Web unit tests (escrow builders/decoders, utils)
+	npm test -w web
 
 .PHONY: db-reset
 db-reset: ## Drop & recreate the SQLite database (destroys local data)
@@ -132,11 +135,6 @@ logs: ## Tail Docker logs for both services
 ps: ## Show Docker stack status
 	$(COMPOSE) ps
 
-.PHONY: docker-seed
-docker-seed: ## Dev-only: run the demo seeder inside Docker (requires HOST=<pubkey>)
-	@test -n "$(HOST)" || { echo "❌ HOST is required, e.g. make docker-seed HOST=<YOUR_PHANTOM_ADDRESS>"; exit 1; }
-	$(COMPOSE) run --rm server sh -c "npm run seed:collection -- --host $(HOST) --count $(COUNT) --name \"$(NAME)\""
-
 .PHONY: docker-clean
 docker-clean: ## Stop the stack and delete its data volume (destroys DB + uploads)
 	$(COMPOSE) down -v
@@ -165,9 +163,12 @@ escrow-test: ## Build + run escrow unit and litesvm integration tests
 
 .PHONY: pg-test
 pg-test: ## Start (or create) the test Postgres container `timy-pg-test`
-	@docker start $(PG_TEST_CONTAINER) >/dev/null 2>&1 \
-	  || docker run -d --name $(PG_TEST_CONTAINER) -e POSTGRES_PASSWORD=postgres \
-	       -p $(PG_TEST_PORT):5432 $(PG_TEST_IMAGE) >/dev/null
+	@if docker inspect $(PG_TEST_CONTAINER) >/dev/null 2>&1; then \
+	  docker start $(PG_TEST_CONTAINER) >/dev/null || exit 1; \
+	else \
+	  docker run -d --name $(PG_TEST_CONTAINER) -e POSTGRES_PASSWORD=postgres \
+	    -p $(PG_TEST_PORT):5432 $(PG_TEST_IMAGE) >/dev/null || exit 1; \
+	fi
 	@for i in $$(seq 1 30); do \
 	  docker exec $(PG_TEST_CONTAINER) pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1 \
 	    && { echo "Postgres ready: $(TEST_DATABASE_URL)"; exit 0; }; \
@@ -189,11 +190,11 @@ indexer: ## Run the indexer locally (needs indexer/.env, see indexer/.env.exampl
 
 .PHONY: e2e
 e2e: escrow-build indexer-build pg-test ## Rust e2e: test-validator + Postgres + indexer + webhook sink (~2.5 min)
-	cd e2e && cargo test -- --include-ignored
+	cd e2e && E2E_PG_ADMIN_URL=$(E2E_PG_ADMIN_URL) cargo test -- --include-ignored
 
 .PHONY: loadtest
 loadtest: escrow-build indexer-build pg-test ## Escrow buy race via loadgen (LOADGEN_ARGS=..., LOADTEST_OUT=...)
-	cd e2e && cargo run --release --bin loadgen -- --out $(abspath $(LOADTEST_OUT)) $(LOADGEN_ARGS)
+	cd e2e && E2E_PG_ADMIN_URL=$(E2E_PG_ADMIN_URL) cargo run --release --bin loadgen -- --out $(abspath $(LOADTEST_OUT)) $(LOADGEN_ARGS)
 
 .PHONY: rust-test
 rust-test: escrow-test indexer-test e2e ## All Rust suites: escrow, indexer (+DB), e2e

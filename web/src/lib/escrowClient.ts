@@ -6,7 +6,7 @@ import {
   TransactionExpiredBlockheightExceededError,
   type TransactionInstruction,
 } from "@solana/web3.js";
-import { connection } from "./payment";
+import { connection } from "./connection";
 import { useWallet } from "./wallet";
 import {
   ESCROW_PROGRAM_ID,
@@ -343,11 +343,10 @@ export function useAssetImage(uri: string | null | undefined) {
 export function useEventSale(
   serverEventId: string | null | undefined,
   hostWallet: string | null | undefined,
-  enabled = true,
 ) {
   const pda = useQuery({
     queryKey: ["escrow", "pda", hostWallet, serverEventId],
-    enabled: enabled && Boolean(serverEventId) && Boolean(hostWallet),
+    enabled: Boolean(serverEventId) && Boolean(hostWallet),
     staleTime: Infinity,
     queryFn: () => salePdaForEvent(new PublicKey(hostWallet as string), serverEventId as string),
   });

@@ -96,8 +96,9 @@ It lowers the cost of a failed or already-seen signature from 6 to 4 Postgres ro
 still keeps one transaction per signature, as the contract requires. Measured over these runs
 it gives a modest improvement, about 25–30% on the mean, inside overlapping ranges.
 
-**Where the latency comes from.** Each `buy` touches three watched addresses: the escrow
-program, the collection and the payout. Every transaction, including every failed race loser,
+**Where the latency comes from.** In these runs each `buy` touched three watched addresses: the
+escrow program, the collection and the payout. (`loadgen` now registers the Sale PDA instead of
+the payout wallet; `buy` touches it too, so the count is still three.) Every transaction, including every failed race loser,
 costs at least one Postgres transaction per watched address it touches. So during a burst of
 about 300 tx/s, of which 97% fail, the backlog grows. Detect latency then grows with the
 number of failed transactions queued ahead of a winner. With no load, detect latency is 10–50 ms

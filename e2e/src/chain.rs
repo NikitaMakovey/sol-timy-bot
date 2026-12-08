@@ -1,6 +1,6 @@
 //! Chain-side helpers: funding, mpl-core collection/asset creation (hand-encoded,
-//! same encoders as escrow/tests), escrow operations via `timy-escrow-client`,
-//! memo payments, and a batched signature-status watcher used by the load test.
+//! same encoders as escrow/tests), escrow operations via `timy-escrow-client`
+//! and a batched signature-status watcher used by the load test.
 
 use std::{
     collections::HashMap,
@@ -24,7 +24,6 @@ use timy_escrow_client::{self as client, AccountMeta, Instruction, MPL_CORE_ID, 
 use tokio::sync::oneshot;
 
 pub const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
-pub const MEMO_PROGRAM_ID: Pubkey = Pubkey::from_str_const("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
 
 /// mpl-core instruction discriminators (`MplAssetInstruction` variant indices).
 pub mod mpl_core {
@@ -243,19 +242,6 @@ pub fn sign(ixs: &[Instruction], payer: &Keypair, extra: &[&Keypair], blockhash:
     let mut signers: Vec<&Keypair> = vec![payer];
     signers.extend_from_slice(extra);
     Transaction::new_signed_with_payer(ixs, Some(&payer.pubkey()), &signers, blockhash)
-}
-
-/// Memo instruction (Memo v3), text = order id; the payer signs it.
-pub fn memo_ix(text: &str, signer: &Pubkey) -> Instruction {
-    Instruction {
-        program_id: MEMO_PROGRAM_ID,
-        accounts: vec![AccountMeta::new_readonly(*signer, true)],
-        data: text.as_bytes().to_vec(),
-    }
-}
-
-pub fn transfer_ix(from: &Pubkey, to: &Pubkey, lamports: u64) -> Instruction {
-    solana_system_interface::instruction::transfer(from, to, lamports)
 }
 
 /// One escrow sale on chain: collection + deposited assets + Sale PDA.

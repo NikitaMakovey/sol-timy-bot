@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::{decoder::payment::is_order_id, events::EventData, pubkey};
+use crate::{events::EventData, pubkey};
 
 pub fn anchor_discriminator(namespace: &str, name: &str) -> [u8; 8] {
     let hash = Sha256::digest(format!("{namespace}:{name}").as_bytes());
@@ -46,9 +46,15 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// Order ids are server cuids: 1–64 chars of `[A-Za-z0-9_-]`. Used to validate
+/// `order_ref` and the `GET /v1/orders/{id}/events` path parameter.
+pub fn is_order_id(text: &str) -> bool {
+    (1..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// `order_ref` is the utf-8 order id zero-padded to 32 bytes. `order_ref` is a
 /// raw, buyer-chosen instruction argument, so it is only accepted when it is a
-/// well-formed order id (`[A-Za-z0-9_-]{1,64}`, the memo rule) — anything else
+/// well-formed order id ([`is_order_id`]) — anything else
 /// (NUL bytes, control characters, …) yields `None` rather than reaching
 /// Postgres `TEXT`/`JSONB`, which reject e.g. `\0`.
 pub fn order_ref_to_id(order_ref: &[u8; 32]) -> Option<String> {
@@ -155,6 +161,16 @@ mod tests {
         assert_eq!(hex::encode(*TICKET_PURCHASED), "6c3bf65f54910d47");
         assert_eq!(hex::encode(*TICKET_DEPOSITED), "31836316bdf2da6f");
         assert_eq!(hex::encode(*TICKET_WITHDRAWN), "c0a162427ba60c48");
+    }
+
+    #[test]
+    fn order_id_shape() {
+        assert!(is_order_id("cmd3k9x2q0001ab12cdef3456"));
+        assert!(is_order_id("order_1-A"));
+        assert!(!is_order_id(""));
+        assert!(!is_order_id("not an order id"));
+        assert!(!is_order_id(&"a".repeat(65)));
+        assert!(!is_order_id("ünïcode"));
     }
 
     #[test]

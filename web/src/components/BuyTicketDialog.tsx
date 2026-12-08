@@ -6,7 +6,6 @@ import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { api, ApiError } from "@/lib/api";
 import { useWallet } from "@/lib/wallet";
-import { awaitConfirmation, buildPaymentTx } from "@/lib/payment";
 import { EscrowTxError, useEscrow, useSaleAccount } from "@/lib/escrowClient";
 import { lamportsToSol, shortAddress } from "@/lib/utils";
 import type { CreateOrderResponse, EscrowIntent, EventTeaser, Order } from "@/lib/types";
@@ -14,9 +13,7 @@ import type { CreateOrderResponse, EscrowIntent, EventTeaser, Order } from "@/li
 type Step =
   | { k: "confirm" }
   | { k: "reserving" }
-  | { k: "paying" }
-  | { k: "delivering" }
-  // escrow: wallet approval → chain confirmation → server sync
+  // wallet approval → chain confirmation → server sync
   | { k: "signing" }
   | { k: "confirming"; signature: string | null }
   | { k: "syncing"; signature: string }
@@ -25,14 +22,12 @@ type Step =
 
 const BUSY_TEXT: Partial<Record<Step["k"], string>> = {
   reserving: "Reserving your ticket…",
-  paying: "Approve the payment in your wallet…",
-  delivering: "Payment confirmed — transferring your NFT ticket…",
   signing: "Approve the purchase in your wallet…",
   confirming: "Confirming on Solana — payment and ticket move in one transaction…",
   syncing: "Ticket received — registering it with SolTimy…",
 };
 
-/** Server confirm after an escrow buy: the NFT is already the buyer's, so retry transient failures. */
+/** Server confirm after a buy: the NFT is already the buyer's, so retry transient failures. */
 const SYNC_BACKOFF_MS = [0, 1500, 3000, 6000];
 
 function explorerTx(signature: string): string {
@@ -46,25 +41,19 @@ interface Props {
 }
 
 /**
- * Purchase flow (spec §6.3): reserve → pay SOL (with order-id memo) →
- * server verifies + transfers an existing NFT from treasury inventory.
- * Payment and delivery are two steps; on a delivery hiccup the same order is
- * retried via /confirm — never a double charge.
+ * Purchase flow (spec §6.3): the server reserves an asset held by the event's
+ * Sale PDA → the buyer signs `timy_escrow::buy` (payment + NFT transfer in one
+ * atomic tx) → the server records it via the indexer webhook or /confirm.
  */
 export function BuyTicketDialog({ open, onClose, event }: Props) {
-  const { address, signAndSendTransaction } = useWallet();
+  const { address } = useWallet();
   const escrow = useEscrow();
   const [step, setStep] = useState<Step>({ k: "confirm" });
   const queryClient = useQueryClient();
-  const isEscrow = event.sellMode === "escrow";
-  // Escrow buyers pay the on-chain Sale price, never the listing's DB price.
-  const salePk = useMemo(
-    () => (isEscrow && event.escrowSale ? new PublicKey(event.escrowSale) : null),
-    [isEscrow, event.escrowSale],
-  );
+  // Buyers pay the on-chain Sale price, never the listing's DB price.
+  const salePk = useMemo(() => new PublicKey(event.escrowSale), [event.escrowSale]);
   const saleQ = useSaleAccount(open ? salePk : null);
-  const escrowPrice = saleQ.data?.priceLamports ?? null;
-  const shownPrice: bigint | null = isEscrow ? escrowPrice : BigInt(event.priceLamports);
+  const shownPrice: bigint | null = saleQ.data?.priceLamports ?? null;
   const isFree = shownPrice === 0n;
   const priceLabel = shownPrice === null ? "…" : lamportsToSol(Number(shownPrice));
 
@@ -75,23 +64,6 @@ export function BuyTicketDialog({ open, onClose, event }: Props) {
       void queryClient.invalidateQueries({ queryKey: ["myTickets"] });
     },
     [queryClient, event.id],
-  );
-
-  const confirmDelivery = useCallback(
-    async (orderId: string, signature: string | null) => {
-      setStep({ k: "delivering" });
-      try {
-        const res = await api<{ order: Order }>("POST", `/orders/${orderId}/confirm`, {
-          signature: signature ?? undefined,
-        });
-        finish(res.order);
-      } catch (e) {
-        const msg = e instanceof ApiError ? e.message : "Delivery failed";
-        // payment already made — retry only re-attempts the NFT transfer
-        setStep({ k: "error", message: msg, retry: () => void confirmDelivery(orderId, signature) });
-      }
-    },
-    [finish],
   );
 
   /**
@@ -174,36 +146,8 @@ export function BuyTicketDialog({ open, onClose, event }: Props) {
       setStep({ k: "error", message: msg, retry: null });
       return;
     }
-    const { order, payment } = res;
-
-    if (order.status === "fulfilled") {
-      finish(order); // free ticket — delivered synchronously
-      return;
-    }
-    if (res.escrow) {
-      await payEscrow(order, res.escrow, shownPrice);
-      return;
-    }
-    if (!payment) {
-      setStep({ k: "error", message: "No payment intent returned", retry: null });
-      return;
-    }
-
-    setStep({ k: "paying" });
-    try {
-      const { tx, blockhash, lastValidBlockHeight } = await buildPaymentTx(address, payment);
-      const signature = await signAndSendTransaction(tx);
-      setStep({ k: "delivering" });
-      await awaitConfirmation(signature, blockhash, lastValidBlockHeight);
-      await confirmDelivery(order.id, signature);
-    } catch (e) {
-      const msg =
-        e instanceof ApiError
-          ? e.message
-          : "Payment was not completed (rejected or failed). No SOL left your wallet unless the transaction confirmed.";
-      setStep({ k: "error", message: msg, retry: null });
-    }
-  }, [address, event.id, shownPrice, signAndSendTransaction, confirmDelivery, finish, payEscrow]);
+    await payEscrow(res.order, res.escrow, shownPrice);
+  }, [address, event.id, shownPrice, payEscrow]);
 
   const close = () => {
     setStep({ k: "confirm" });
@@ -228,18 +172,11 @@ export function BuyTicketDialog({ open, onClose, event }: Props) {
               <span className="text-right">1 NFT from {event.collectionName ?? "the collection"}</span>
             </div>
           </div>
-          {isEscrow ? (
-            <p className="text-xs text-muted leading-relaxed flex gap-1.5">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0 mt-0.5 text-mint" />
-              Escrow sale: your payment and the NFT transfer happen in one on-chain transaction —
-              either you get the ticket or nothing is charged.
-            </p>
-          ) : (
-            <p className="text-xs text-muted leading-relaxed">
-              An existing NFT from the host's collection is transferred to your wallet — nothing is
-              minted. It appears in Phantom and unlocks the event details.
-            </p>
-          )}
+          <p className="text-xs text-muted leading-relaxed flex gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0 mt-0.5 text-mint" />
+            Escrow sale: your payment and the transfer of an existing NFT from the host's collection
+            happen in one on-chain transaction — either you get the ticket or nothing is charged.
+          </p>
           <Button size="lg" variant={isFree ? "mint" : "primary"} onClick={start} disabled={shownPrice === null}>
             {isFree ? "Get free ticket" : `Pay ${priceLabel}`}
           </Button>
@@ -272,14 +209,14 @@ export function BuyTicketDialog({ open, onClose, event }: Props) {
               Ticket NFT {shortAddress(step.order.nftMint ?? "", 6)} is now in your wallet.
             </p>
           </div>
-          {(step.signature ?? step.order.transferSig) && (
+          {(step.signature ?? step.order.buySig) && (
             <a
-              href={explorerTx((step.signature ?? step.order.transferSig) as string)}
+              href={explorerTx((step.signature ?? step.order.buySig) as string)}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 text-xs text-accent hover:underline"
             >
-              View transfer on Solana Explorer <ExternalLink className="h-3 w-3" />
+              View purchase on Solana Explorer <ExternalLink className="h-3 w-3" />
             </a>
           )}
           <Button size="lg" variant="secondary" onClick={close}>
@@ -303,7 +240,7 @@ export function BuyTicketDialog({ open, onClose, event }: Props) {
           )}
           {step.retry ? (
             <Button size="lg" onClick={step.retry}>
-              {step.retryLabel ?? "Retry delivery"}
+              {step.retryLabel ?? "Retry"}
             </Button>
           ) : (
             <Button size="lg" variant="secondary" onClick={() => setStep({ k: "confirm" })}>

@@ -19,7 +19,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 use crate::{
-    MEMO_PROGRAM_ID, MPL_CORE_PROGRAM_ID, SYSTEM_PROGRAM_ID,
+    MPL_CORE_PROGRAM_ID, SYSTEM_PROGRAM_ID,
     chain::{AccountData, AccountsAtSlot, ChainSource, SignatureInfo, SignatureStatus},
     core_asset::{self, UpdateAuthority},
     pubkey,
@@ -128,9 +128,10 @@ impl FakeChain {
         for sigs in st.by_address.values_mut() {
             sigs.retain(|s| s.signature != signature);
         }
-        let blockhash = st.txs.remove(signature).and_then(|tx| {
-            tx["transaction"]["message"]["recentBlockhash"].as_str().map(str::to_owned)
-        });
+        let blockhash = st
+            .txs
+            .remove(signature)
+            .and_then(|tx| tx["transaction"]["message"]["recentBlockhash"].as_str().map(str::to_owned));
         if let Some(bh) = blockhash {
             st.expired_blockhashes.insert(bh);
         }
@@ -337,15 +338,6 @@ impl TxBuilder {
         self.ixs.push((SYSTEM_PROGRAM_ID.into(), vec![from.into(), to.into()], data));
         self.logs.push(format!("Program {SYSTEM_PROGRAM_ID} invoke [1]"));
         self.logs.push(format!("Program {SYSTEM_PROGRAM_ID} success"));
-        self
-    }
-
-    pub fn memo(mut self, text: &str) -> Self {
-        self.readonly(MEMO_PROGRAM_ID);
-        self.ixs.push((MEMO_PROGRAM_ID.into(), vec![], text.as_bytes().to_vec()));
-        self.logs.push(format!("Program {MEMO_PROGRAM_ID} invoke [1]"));
-        self.logs.push(format!("Program log: Memo (len {}): {:?}", text.len(), text));
-        self.logs.push(format!("Program {MEMO_PROGRAM_ID} success"));
         self
     }
 

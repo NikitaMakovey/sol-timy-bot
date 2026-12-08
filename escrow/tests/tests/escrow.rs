@@ -1,9 +1,7 @@
 //! End-to-end behaviour of `timy_escrow` on litesvm with the real mpl-core binary.
 
 use solana_signer::Signer;
-use timy_escrow_client::{
-    self as client, parse_events_from_logs, EscrowErrorCode as E, EscrowEvent, Pubkey,
-};
+use timy_escrow_client::{self as client, parse_events_from_logs, EscrowErrorCode as E, EscrowEvent, Pubkey};
 use timy_escrow_tests::*;
 
 const PRICE: u64 = LAMPORTS_PER_SOL / 10;
@@ -15,8 +13,7 @@ fn code(e: E) -> u32 {
 }
 
 fn receipt_rent(env: &Env) -> u64 {
-    env.svm
-        .minimum_balance_for_rent_exemption(client::ReceiptAccount::LEN)
+    env.svm.minimum_balance_for_rent_exemption(client::ReceiptAccount::LEN)
 }
 
 // ------------------------------------------------------------- create_sale
@@ -62,17 +59,12 @@ fn create_sale_rejects_non_collection_accounts() {
     let payout = Pubkey::new_unique();
 
     // An mpl-core AssetV1 (key byte 1) is not a CollectionV1.
-    let res = env.send(
-        &[client::ix::create_sale(&host.pubkey(), &payout, &asset, [1; 32], PRICE, 0)],
-        &[&host],
-    );
+    let res = env.send(&[client::ix::create_sale(&host.pubkey(), &payout, &asset, [1; 32], PRICE, 0)], &[&host]);
     assert_custom_err(&res, code(E::InvalidCollection));
 
     // A system-owned account.
-    let res = env.send(
-        &[client::ix::create_sale(&host.pubkey(), &payout, &host.pubkey(), [2; 32], PRICE, 0)],
-        &[&host],
-    );
+    let res =
+        env.send(&[client::ix::create_sale(&host.pubkey(), &payout, &host.pubkey(), [2; 32], PRICE, 0)], &[&host]);
     assert_custom_err(&res, code(E::InvalidCollection));
 
     // Fake CollectionV1 bytes with the host as authority, but not owned by mpl-core.
@@ -92,10 +84,7 @@ fn create_sale_rejects_non_collection_accounts() {
             },
         )
         .unwrap();
-    let res = env.send(
-        &[client::ix::create_sale(&host.pubkey(), &payout, &fake, [3; 32], PRICE, 0)],
-        &[&host],
-    );
+    let res = env.send(&[client::ix::create_sale(&host.pubkey(), &payout, &fake, [3; 32], PRICE, 0)], &[&host]);
     assert_custom_err(&res, code(E::InvalidCollection));
 }
 
@@ -103,10 +92,8 @@ fn create_sale_rejects_non_collection_accounts() {
 fn create_sale_twice_for_same_event_fails() {
     let mut f = Fixture::new(PRICE, 0, 0);
     let host = f.host.insecure_clone();
-    let res = f.env.send(
-        &[client::ix::create_sale(&host.pubkey(), &f.payout, &f.collection, f.event_id, 1, 0)],
-        &[&host],
-    );
+    let res =
+        f.env.send(&[client::ix::create_sale(&host.pubkey(), &f.payout, &f.collection, f.event_id, 1, 0)], &[&host]);
     assert!(res.is_err(), "re-init of an existing Sale must fail");
     assert_eq!(f.env.sale(&f.sale).price_lamports, PRICE);
 }
@@ -118,19 +105,12 @@ fn deposit_moves_custody_to_sale_pda_and_emits_event() {
     let mut f = Fixture::new(PRICE, 0, 0);
     let host = f.host.insecure_clone();
     let asset = f.env.create_asset(&host, &f.collection, &host.pubkey(), "T");
-    let meta = ok(f.env.send(
-        &[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)],
-        &[&host],
-    ));
+    let meta = ok(f.env.send(&[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)], &[&host]));
     assert_eq!(f.env.core_owner(&asset), f.sale);
     assert_eq!(f.env.sale(&f.sale).listed, 1);
     assert_eq!(
         parse_events_from_logs(&meta.logs).unwrap(),
-        vec![EscrowEvent::Deposited(client::TicketDeposited {
-            sale: f.sale,
-            asset,
-            listed: 1
-        })]
+        vec![EscrowEvent::Deposited(client::TicketDeposited { sale: f.sale, asset, listed: 1 })]
     );
 }
 
@@ -142,25 +122,16 @@ fn deposit_rejects_wrong_collection_and_non_host() {
     let other_asset = f.env.create_asset(&host, &other_collection, &host.pubkey(), "O");
 
     // Asset of another collection, sale's collection account.
-    let res = f.env.send(
-        &[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &other_asset)],
-        &[&host],
-    );
+    let res = f.env.send(&[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &other_asset)], &[&host]);
     assert_custom_err(&res, code(E::WrongCollection));
     // Another collection account.
-    let res = f.env.send(
-        &[client::ix::deposit(&host.pubkey(), &f.sale, &other_collection, &other_asset)],
-        &[&host],
-    );
+    let res = f.env.send(&[client::ix::deposit(&host.pubkey(), &f.sale, &other_collection, &other_asset)], &[&host]);
     assert_custom_err(&res, code(E::WrongCollection));
 
     // Non-host signer, even if it owns an asset of the collection.
     let mallory = f.env.funded(LAMPORTS_PER_SOL);
     let asset = f.env.create_asset(&host, &f.collection, &mallory.pubkey(), "M");
-    let res = f.env.send(
-        &[client::ix::deposit(&mallory.pubkey(), &f.sale, &f.collection, &asset)],
-        &[&mallory],
-    );
+    let res = f.env.send(&[client::ix::deposit(&mallory.pubkey(), &f.sale, &f.collection, &asset)], &[&mallory]);
     assert_custom_err(&res, code(E::NotHost));
     assert_eq!(f.env.sale(&f.sale).listed, 0);
 }
@@ -170,10 +141,7 @@ fn deposit_rejects_non_core_asset() {
     let mut f = Fixture::new(PRICE, 0, 0);
     let host = f.host.insecure_clone();
     // The collection account itself is mpl-core owned but not an AssetV1.
-    let res = f.env.send(
-        &[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &f.collection)],
-        &[&host],
-    );
+    let res = f.env.send(&[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &f.collection)], &[&host]);
     assert_custom_err(&res, code(E::InvalidAsset));
 }
 
@@ -193,10 +161,7 @@ fn buy_pays_payout_and_delivers_asset_atomically() {
 
     // Lamports: payout gets exactly the price; buyer pays price + fee + receipt rent.
     assert_eq!(f.env.balance(&f.payout), PRICE);
-    assert_eq!(
-        f.env.balance(&buyer.pubkey()),
-        buyer_before - PRICE - FEE - receipt_rent(&f.env)
-    );
+    assert_eq!(f.env.balance(&buyer.pubkey()), buyer_before - PRICE - FEE - receipt_rent(&f.env));
     assert_eq!(f.env.balance(&f.host.pubkey()), host_before);
 
     // Delivery + counters.
@@ -207,20 +172,13 @@ fn buy_pays_payout_and_delivers_asset_atomically() {
     let (receipt, rbump) = client::find_receipt_pda(&f.sale, &buyer.pubkey());
     assert_eq!(
         f.env.receipt(&receipt).unwrap(),
-        client::ReceiptAccount {
-            sale: f.sale,
-            buyer: buyer.pubkey(),
-            count: 1,
-            bump: rbump
-        }
+        client::ReceiptAccount { sale: f.sale, buyer: buyer.pubkey(), count: 1, bump: rbump }
     );
 
     // Event.
     let events = parse_events_from_logs(&meta.logs).unwrap();
     assert_eq!(events.len(), 1, "logs:\n{}", meta.logs.join("\n"));
-    let EscrowEvent::Purchased(ev) = &events[0] else {
-        panic!("expected TicketPurchased, got {events:?}")
-    };
+    let EscrowEvent::Purchased(ev) = &events[0] else { panic!("expected TicketPurchased, got {events:?}") };
     assert_eq!(
         *ev,
         client::TicketPurchased {
@@ -244,15 +202,10 @@ fn free_sale_moves_no_lamports_to_payout() {
     let before = f.env.balance(&buyer.pubkey());
     let meta = ok(f.buy(&buyer, &f.assets[0].clone(), "free-order"));
     assert_eq!(f.env.balance(&f.payout), 0);
-    assert_eq!(
-        f.env.balance(&buyer.pubkey()),
-        before - FEE - receipt_rent(&f.env)
-    );
+    assert_eq!(f.env.balance(&buyer.pubkey()), before - FEE - receipt_rent(&f.env));
     assert_eq!(f.env.core_owner(&f.assets[0]), buyer.pubkey());
     let events = parse_events_from_logs(&meta.logs).unwrap();
-    let [EscrowEvent::Purchased(ev)] = &events[..] else {
-        panic!("one TicketPurchased expected")
-    };
+    let [EscrowEvent::Purchased(ev)] = &events[..] else { panic!("one TicketPurchased expected") };
     assert_eq!(ev.price_lamports, 0);
 }
 
@@ -309,15 +262,7 @@ fn buy_rejects_wrong_collection() {
     }
 
     // Collection account other than sale.collection → has_one fails.
-    let ix = client::ix::buy(
-        &buyer.pubkey(),
-        &f.sale,
-        &f.payout,
-        &foreign_collection,
-        &f.assets[0],
-        [0; 32],
-        PRICE,
-    );
+    let ix = client::ix::buy(&buyer.pubkey(), &f.sale, &f.payout, &foreign_collection, &f.assets[0], [0; 32], PRICE);
     assert_custom_err(&f.env.send(&[ix], &[&buyer]), code(E::WrongCollection));
 
     // Right collection account, asset belonging to another collection.
@@ -532,11 +477,7 @@ fn withdraw_returns_asset_to_host() {
     assert_eq!((s.listed, s.sold, s.withdrawn), (2, 0, 1));
     assert_eq!(
         parse_events_from_logs(&meta.logs).unwrap(),
-        vec![EscrowEvent::Withdrawn(client::TicketWithdrawn {
-            sale: f.sale,
-            asset,
-            withdrawn: 1
-        })]
+        vec![EscrowEvent::Withdrawn(client::TicketWithdrawn { sale: f.sale, asset, withdrawn: 1 })]
     );
 
     // Gone from the sale: neither withdrawable again nor buyable.
@@ -545,10 +486,7 @@ fn withdraw_returns_asset_to_host() {
     assert_custom_err(&f.buy(&buyer, &asset, "o"), code(E::AssetNotInSale));
 
     // Can be re-deposited.
-    ok(f.env.send(
-        &[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)],
-        &[&host],
-    ));
+    ok(f.env.send(&[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)], &[&host]));
     assert_eq!(f.env.core_owner(&asset), f.sale);
     assert_eq!(f.env.sale(&f.sale).listed, 3);
 }
@@ -621,10 +559,8 @@ fn free_sale_requires_a_wallet_limit() {
     let host = env.funded(10 * LAMPORTS_PER_SOL);
     let collection = env.create_collection(&host);
     let event_id = client::event_id_from_server_id("evt-free");
-    let res = env.send(
-        &[client::ix::create_sale(&host.pubkey(), &Pubkey::new_unique(), &collection, event_id, 0, 0)],
-        &[&host],
-    );
+    let res = env
+        .send(&[client::ix::create_sale(&host.pubkey(), &Pubkey::new_unique(), &collection, event_id, 0, 0)], &[&host]);
     assert_custom_err(&res, code(E::FreeSaleNeedsLimit));
     assert!(env.svm.get_account(&client::find_sale_pda(&host.pubkey(), &event_id).0).is_none());
 
@@ -687,10 +623,7 @@ fn sale_pda_is_bound_to_the_host() {
     ));
     // … which lands on *its own* PDA; the host's sale is still creatable.
     let payout = Pubkey::new_unique();
-    ok(env.send(
-        &[client::ix::create_sale(&host.pubkey(), &payout, &host_collection, event_id, PRICE, 0)],
-        &[&host],
-    ));
+    ok(env.send(&[client::ix::create_sale(&host.pubkey(), &payout, &host_collection, event_id, PRICE, 0)], &[&host]));
     let (host_sale, _) = client::find_sale_pda(&host.pubkey(), &event_id);
     let (squat_sale, _) = client::find_sale_pda(&squatter.pubkey(), &event_id);
     assert_ne!(host_sale, squat_sale);
@@ -757,21 +690,19 @@ fn deposit_rejects_assets_with_permanent_delegates() {
         Plugin::PermanentFreezeDelegate { frozen: false },
     ] {
         let asset = f.env.create_asset_with(&host, &f.collection, &host.pubkey(), "P", &[plugin]);
-        let res = f.env.send(
-            &[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)],
-            &[&host],
-        );
+        let res = f.env.send(&[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)], &[&host]);
         assert_eq!(custom_error(&res), Some(code(E::ForbiddenPlugin)), "{plugin:?}");
         assert_eq!(f.env.core_owner(&asset), host.pubkey());
     }
     // Owner-managed plugins are reset by mpl-core on transfer and are accepted.
-    let asset = f
-        .env
-        .create_asset_with(&host, &f.collection, &host.pubkey(), "A", &[Plugin::Attributes, Plugin::FreezeDelegate { frozen: false }]);
-    ok(f.env.send(
-        &[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)],
-        &[&host],
-    ));
+    let asset = f.env.create_asset_with(
+        &host,
+        &f.collection,
+        &host.pubkey(),
+        "A",
+        &[Plugin::Attributes, Plugin::FreezeDelegate { frozen: false }],
+    );
+    ok(f.env.send(&[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)], &[&host]));
     assert_eq!(f.env.sale(&f.sale).listed, 1);
 }
 
@@ -790,10 +721,7 @@ fn deposit_rejects_assets_the_host_moves_only_as_transfer_delegate() {
         "V",
         &[Plugin::TransferDelegate { to: host.pubkey() }],
     );
-    let res = f.env.send(
-        &[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)],
-        &[&host],
-    );
+    let res = f.env.send(&[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)], &[&host]);
     assert_custom_err(&res, code(E::AssetNotOwnedByHost));
     assert_eq!(f.env.core_owner(&asset), victim.pubkey());
     assert_eq!(f.env.sale(&f.sale).listed, 0);
@@ -829,10 +757,7 @@ fn second_sale_on_same_collection_cannot_touch_first_sales_assets() {
     let host = a.host.insecure_clone();
     let event_b = client::event_id_from_server_id("evt-b");
     let (sale_b, _) = client::find_sale_pda(&host.pubkey(), &event_b);
-    ok(a.env.send(
-        &[client::ix::create_sale(&host.pubkey(), &a.payout, &a.collection, event_b, 1, 0)],
-        &[&host],
-    ));
+    ok(a.env.send(&[client::ix::create_sale(&host.pubkey(), &a.payout, &a.collection, event_b, 1, 0)], &[&host]));
     let asset = a.assets[0];
     let buyer = a.env.funded(LAMPORTS_PER_SOL);
     let before = a.env.balance(&buyer.pubkey());
@@ -883,10 +808,7 @@ fn counter_overflow_fails_with_math_overflow_and_changes_nothing() {
     f.env.svm.set_account(f.sale, acc).unwrap();
     let host = f.host.insecure_clone();
     let asset = f.env.create_asset(&host, &f.collection, &host.pubkey(), "L");
-    let res = f.env.send(
-        &[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)],
-        &[&host],
-    );
+    let res = f.env.send(&[client::ix::deposit(&host.pubkey(), &f.sale, &f.collection, &asset)], &[&host]);
     assert_custom_err(&res, code(E::MathOverflow));
     assert_eq!(f.env.core_owner(&asset), host.pubkey());
 }

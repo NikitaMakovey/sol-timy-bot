@@ -77,11 +77,7 @@ fn instruction_data_matches_anchor() {
         client::ix::create_sale(&ck(1), &ck(2), &ck(3), [9; 32], 42, 3).data,
         i::CreateSale { event_id: [9; 32], price_lamports: 42, max_per_wallet: 3 }.data()
     );
-    for (p, m, z) in [
-        (None, None, None),
-        (Some(1u64), Some(2u16), Some(false)),
-        (Some(u64::MAX), None, Some(true)),
-    ] {
+    for (p, m, z) in [(None, None, None), (Some(1u64), Some(2u16), Some(false)), (Some(u64::MAX), None, Some(true))] {
         assert_eq!(
             client::ix::update_sale(&ck(1), &ck(2), p, m, z).data,
             i::UpdateSale { price_lamports: p, max_per_wallet: m, paused: z }.data()
@@ -108,17 +104,15 @@ fn event_bytes_match_anchor() {
         sold: 9,
     };
     let bytes = anchor_lang::Event::data(&ev);
-    let Some(client::EscrowEvent::Purchased(p)) = client::decode_event(&bytes).unwrap() else {
-        panic!()
-    };
+    let Some(client::EscrowEvent::Purchased(p)) = client::decode_event(&bytes).unwrap() else { panic!() };
     assert_eq!((p.sale, p.asset, p.buyer, p.payout), (ck(1), ck(3), ck(4), ck(5)));
     assert_eq!((p.event_id, p.order_ref, p.price_lamports, p.sold), ([2; 32], [6; 32], 77, 9));
 }
 
 #[test]
 fn error_codes_match_anchor() {
-    use timy_escrow::error::EscrowError as P;
     use client::EscrowErrorCode as C;
+    use timy_escrow::error::EscrowError as P;
     for (p, c) in [
         (P::Paused, C::Paused),
         (P::WrongCollection, C::WrongCollection),

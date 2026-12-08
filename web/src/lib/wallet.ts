@@ -25,7 +25,7 @@ export function useWallet() {
       const { signature } = await solana.signMessage(message);
       return bs58.encode(signature);
     },
-    /** Sign + send a prepared transaction (payments). */
+    /** Sign + send a prepared transaction (escrow create_sale / deposit / withdraw / buy). */
     signAndSendTransaction: async (tx: unknown): Promise<string> => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const { signature } = await solana.signAndSendTransaction(tx as any);

@@ -8,7 +8,6 @@
 # secrets & runtime data (mounted at runtime instead)
 **/.env
 **/*.local
-server/.keys
+**/.keys
 server/uploads
 server/prisma/dev.db*
-server/seed-output.json

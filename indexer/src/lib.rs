@@ -29,10 +29,6 @@ pub mod store;
 pub mod sync_state;
 pub mod tx;
 
-/// SPL Memo v3 (current) program id.
-pub const MEMO_PROGRAM_ID: &str = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
-/// SPL Memo v1 (legacy) program id.
-pub const MEMO_V1_PROGRAM_ID: &str = "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo";
 /// System program id.
 pub const SYSTEM_PROGRAM_ID: &str = "11111111111111111111111111111111";
 /// Metaplex Core program id.

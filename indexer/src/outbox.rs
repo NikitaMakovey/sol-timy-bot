@@ -195,9 +195,11 @@ impl Dispatcher {
     }
 
     async fn refresh_pending_gauge(&self) {
-        match sqlx::query_scalar::<_, i64>("SELECT count(*) FROM outbox WHERE delivered_at IS NULL AND cancelled_at IS NULL")
-            .fetch_one(&self.pool)
-            .await
+        match sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM outbox WHERE delivered_at IS NULL AND cancelled_at IS NULL",
+        )
+        .fetch_one(&self.pool)
+        .await
         {
             Ok(n) => self.metrics.outbox_pending.set(n),
             Err(e) => warn!(error = %e, "outbox gauge refresh failed"),
@@ -262,10 +264,10 @@ mod tests {
 
     #[test]
     fn verify_accepts_only_exact_body() {
-        let body = br#"{"id":"s:0","kind":"payment"}"#;
+        let body = br#"{"id":"s:0","kind":"deposit"}"#;
         let sig = sign(b"secret-secret-secret", body);
         assert!(verify(b"secret-secret-secret", body, &sig));
-        assert!(!verify(b"secret-secret-secret", br#"{"id":"s:0","kind":"payment" }"#, &sig));
+        assert!(!verify(b"secret-secret-secret", br#"{"id":"s:0","kind":"deposit" }"#, &sig));
         assert!(!verify(b"other-secret", body, &sig));
         assert!(!verify(b"secret-secret-secret", body, "zz"));
     }

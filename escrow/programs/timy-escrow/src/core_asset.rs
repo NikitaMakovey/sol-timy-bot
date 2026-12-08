@@ -132,8 +132,7 @@ impl<'a> Reader<'a> {
     }
 
     fn pubkey(&mut self) -> Option<Pubkey> {
-        self.take(32)
-            .map(|b| Pubkey::new_from_array(b.try_into().unwrap()))
+        self.take(32).map(|b| Pubkey::new_from_array(b.try_into().unwrap()))
     }
 
     /// borsh `String`: u32 length + UTF-8 bytes.
@@ -220,10 +219,7 @@ pub fn scan_plugins(data: &[u8], base_len: usize) -> Option<PluginRisk> {
         r.option_u64()?;
         r.option_u64()?;
         if checks > 0
-            || matches!(
-                adapter_type,
-                EXTERNAL_LIFECYCLE_HOOK | EXTERNAL_ORACLE | EXTERNAL_LINKED_LIFECYCLE_HOOK
-            )
+            || matches!(adapter_type, EXTERNAL_LIFECYCLE_HOOK | EXTERNAL_ORACLE | EXTERNAL_LINKED_LIFECYCLE_HOOK)
         {
             risk.lifecycle_adapter = true;
         }
@@ -250,11 +246,7 @@ pub fn parse_asset(data: &[u8]) -> Option<CoreAsset> {
     let _uri = r.string()?;
     let _seq = r.option_u64()?;
     let plugins = scan_plugins(data, r.pos)?;
-    Some(CoreAsset {
-        owner,
-        update_authority,
-        plugins,
-    })
+    Some(CoreAsset { owner, update_authority, plugins })
 }
 
 /// Parse a `CollectionV1` account (base section + plugin registry).
@@ -269,12 +261,7 @@ pub fn parse_collection(data: &[u8]) -> Option<CoreCollection> {
     let num_minted = r.u32()?;
     let current_size = r.u32()?;
     let plugins = scan_plugins(data, r.pos)?;
-    Some(CoreCollection {
-        update_authority,
-        num_minted,
-        current_size,
-        plugins,
-    })
+    Some(CoreCollection { update_authority, num_minted, current_size, plugins })
 }
 
 /// Load and validate an mpl-core asset account (owner program + layout).
@@ -452,7 +439,8 @@ mod tests {
     fn detects_every_forbidden_plugin() {
         let owner = Pubkey::new_from_array([7; 32]);
         let base = || asset_bytes(owner, 0, None, None);
-        let risk = |records: &[(u8, u8)], ext: &[(u8, u32)]| parse_asset(&with_plugins(base(), records, ext)).unwrap().plugins;
+        let risk =
+            |records: &[(u8, u8)], ext: &[(u8, u32)]| parse_asset(&with_plugins(base(), records, ext)).unwrap().plugins;
         assert!(risk(&[(PLUGIN_PERMANENT_TRANSFER_DELEGATE, 2)], &[]).permanent_transfer_delegate);
         assert!(risk(&[(0, 2), (PLUGIN_PERMANENT_BURN_DELEGATE, 3)], &[]).permanent_burn_delegate);
         assert!(risk(&[(PLUGIN_PERMANENT_FREEZE_DELEGATE, 2)], &[]).permanent_freeze_delegate);
@@ -461,10 +449,7 @@ mod tests {
         assert!(risk(&[], &[(EXTERNAL_LINKED_LIFECYCLE_HOOK, 2)]).lifecycle_adapter);
         // Unknown adapter type, but it registers lifecycle checks.
         assert!(risk(&[], &[(42, 1)]).lifecycle_adapter);
-        for r in [
-            risk(&[(PLUGIN_PERMANENT_TRANSFER_DELEGATE, 2)], &[]),
-            risk(&[], &[(EXTERNAL_ORACLE, 1)]),
-        ] {
+        for r in [risk(&[(PLUGIN_PERMANENT_TRANSFER_DELEGATE, 2)], &[]), risk(&[], &[(EXTERNAL_ORACLE, 1)])] {
             assert!(r.is_forbidden());
         }
 
@@ -567,11 +552,7 @@ mod tests {
         let ix = transfer_v1_ix(k(1), k(2), k(3), k(4), k(5), k(6));
         assert_eq!(ix.program_id, MPL_CORE_ID);
         assert_eq!(ix.data, vec![14, 0]);
-        let flags: Vec<_> = ix
-            .accounts
-            .iter()
-            .map(|m| (m.pubkey, m.is_writable, m.is_signer))
-            .collect();
+        let flags: Vec<_> = ix.accounts.iter().map(|m| (m.pubkey, m.is_writable, m.is_signer)).collect();
         assert_eq!(
             flags,
             vec![

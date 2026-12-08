@@ -1,7 +1,5 @@
 //! Transaction decoder: turns one `getTransaction` result into chain events.
 //!
-//! * `payment` — top-level SPL Memo carrying an order id + top-level System
-//!   transfers to a watched payout wallet ([`payment`]).
 //! * `escrow_purchase` / `deposit` / `withdraw` — Anchor `Program data:` log
 //!   lines emitted while the escrow program is the executing program
 //!   ([`logs`], [`escrow`]).
@@ -9,7 +7,6 @@
 
 pub mod escrow;
 pub mod logs;
-pub mod payment;
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,14 +16,13 @@ use crate::{events::DecodedEvent, tx::RpcTransaction};
 #[derive(Debug, Clone, Copy)]
 pub struct DecodeContext<'a> {
     pub escrow_program_id: &'a str,
-    pub payout_wallets: &'a HashSet<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DecodedTx {
     pub failed: bool,
     pub events: Vec<DecodedEvent>,
-    /// Non-fatal anomalies worth logging (ambiguous memos, truncated logs, …).
+    /// Non-fatal anomalies worth logging (truncated logs, malformed events, …).
     pub warnings: Vec<String>,
     /// Set when the decoded events may be incomplete in a way that matters
     /// (e.g. escrow logs cut off by the runtime's log limit): the tx is
@@ -51,11 +47,6 @@ pub fn decode_transaction(tx: &RpcTransaction, ctx: DecodeContext<'_>) -> Decode
     let mut out = DecodedTx::default();
     let keys = tx.account_keys();
 
-    match payment::decode_payments(tx, &keys, ctx.payout_wallets) {
-        Ok(events) => out.events.extend(events),
-        Err(w) => out.warnings.push(w),
-    }
-
     let top_level_programs: Vec<&str> = tx
         .transaction
         .message
@@ -66,8 +57,8 @@ pub fn decode_transaction(tx: &RpcTransaction, ctx: DecodeContext<'_>) -> Decode
     let program_data = logs::program_data(tx.logs(), ctx.escrow_program_id, &top_level_programs);
     if program_data.truncated {
         out.warnings.push("log messages truncated; escrow events may be incomplete".into());
-        // Payments are decoded from instructions and are unaffected; escrow
-        // events only exist in logs, so a truncated escrow tx needs a human.
+        // Escrow events only exist in logs, so a truncated escrow tx needs a
+        // human; txs that never invoke the escrow program lose nothing.
         if keys.contains(ctx.escrow_program_id) {
             out.review = Some(REVIEW_LOG_TRUNCATED.into());
         }
@@ -93,7 +84,7 @@ pub fn decode_transaction(tx: &RpcTransaction, ctx: DecodeContext<'_>) -> Decode
 }
 
 /// `(signature, ix_index)` is the event's primary key downstream, so it must
-/// be unique across *all* event kinds of a tx, whatever the decoders produced:
+/// be unique across every event of a tx, whatever the log attribution produced:
 /// a collision is moved up by [`EXTRA_EVENT_STRIDE`] until free (first
 /// occurrence in decode order keeps its index). Sorts by `ix_index`.
 fn make_ix_indexes_unique(events: &mut [DecodedEvent]) {

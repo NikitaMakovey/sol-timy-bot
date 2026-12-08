@@ -217,7 +217,7 @@ async fn order_events(
     State(s): State<ApiState>,
     Path(order_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if !crate::decoder::payment::is_order_id(&order_id) {
+    if !crate::decoder::escrow::is_order_id(&order_id) {
         return Err(bad_request("invalid order id"));
     }
     let items = s.store.events_by_order(&order_id).await?;

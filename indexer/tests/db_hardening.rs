@@ -34,11 +34,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-use common::{ESCROW, SECRET, Sink, indexer, start_sink};
-
-fn payment_tx(slot: u64, payer: &str, payout: &str, order: &str, lamports: u64) -> BuiltTx {
-    TxBuilder::new(slot, payer).transfer(payer, payout, lamports).memo(order).build()
-}
+use common::{ESCROW, SECRET, Sink, buy_builder, buy_tx, indexer, start_sink};
 
 fn dispatcher(db: &common::TestDb, url: &str) -> Dispatcher {
     let mut cfg = DispatcherConfig::new(url, SECRET);
@@ -72,39 +68,39 @@ fn metric(metrics: &Metrics, line_prefix: &str) -> Option<f64> {
 
 #[tokio::test]
 #[ignore = "needs TEST_DATABASE_URL; run with --include-ignored"]
-async fn precompile_before_escrow_ix_does_not_collide_with_payment() {
+async fn precompile_before_escrow_ix_keeps_the_real_instruction_index() {
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
     let h = indexer(&db.store, chain.clone(), 1000);
     let (buyer, payout, sale, asset, coll) =
         (random_pubkey(), random_pubkey(), random_pubkey(), random_pubkey(), random_pubkey());
+    let (asset2, tip) = (random_pubkey(), random_pubkey());
     db.store.watch(ESCROW, WatchKind::Program).await.unwrap();
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
 
-    // [ed25519 precompile, transfer → watched payout, escrow buy, memo "x"]:
-    // the attack shape that used to give payment and purchase ix_index 1 and
-    // stall the address on a primary-key violation.
+    // [ed25519 precompile, transfer, escrow buy, transfer, escrow buy]: the
+    // precompile logs no `invoke [1]` frame, so naive frame counting would
+    // attribute the buys to ix 1 and 2 instead of their real indexes 2 and 4.
+    let buy = |asset: &str, order: &str| encode::ticket_purchased(&sale, &[1; 32], asset, &buyer, &payout, 5, order, 1);
     let tx = TxBuilder::new(10, &buyer)
         .precompile(PRECOMPILE_PROGRAM_IDS[0])
-        .transfer(&buyer, &payout, 5)
-        .escrow_ix(
-            ESCROW,
-            &[&sale, &asset, &payout],
-            &[&coll],
-            &[encode::ticket_purchased(&sale, &[1; 32], &asset, &buyer, &payout, 5, "cmorder", 1)],
-        )
-        .memo("x")
+        .transfer(&buyer, &tip, 5)
+        .escrow_ix(ESCROW, &[&sale, &asset, &payout], &[&coll], &[buy(&asset, "cmorder1")])
+        .transfer(&buyer, &tip, 5)
+        .escrow_ix(ESCROW, &[&sale, &asset2, &payout], &[&coll], &[buy(&asset2, "cmorder2")])
         .build();
     chain.push_tx(&tx);
-    let later = payment_tx(11, &buyer, &payout, "after", 1);
+    let later = buy_tx(11, &buyer, &sale, "after", 1);
     chain.push_tx(&later);
 
     h.indexer.poll_all(&CancellationToken::new()).await.expect("no stall");
     assert_eq!(
         event_ids(&db, &tx.signature).await,
-        vec![(1, "payment".to_owned()), (2, "escrow_purchase".to_owned())],
-        "ix_index = real message index of the transfer (1) and the escrow ix (2)"
+        vec![(2, "escrow_purchase".to_owned()), (4, "escrow_purchase".to_owned())],
+        "ix_index = real message index of each escrow ix"
     );
+    let order: Option<String> =
+        scalar(&db, "SELECT order_id FROM chain_events WHERE id = $1", &format!("{}:4", tx.signature)).await;
+    assert_eq!(order.as_deref(), Some("cmorder2"));
     assert_eq!(event_ids(&db, &later.signature).await.len(), 1, "ingestion continues past it");
     db.cleanup().await;
 }
@@ -149,26 +145,27 @@ async fn deterministic_commit_failure_is_dead_lettered_and_ingestion_continues()
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
     let h = indexer(&db.store, chain.clone(), 1000);
-    let (payer, payout) = (random_pubkey(), random_pubkey());
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
-    let poisoned = payment_tx(10, &payer, &payout, "o1", 1);
-    let next = payment_tx(11, &payer, &payout, "o2", 1);
+    let (buyer, sale) = (random_pubkey(), random_pubkey());
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
+    let poisoned = buy_tx(10, &buyer, &sale, "o1", 1);
+    let next = buy_tx(11, &buyer, &sale, "o2", 1);
     chain.push_tx(&poisoned);
     chain.push_tx(&next);
     // Any deterministic integrity violation (here: an outbox id collision).
-    sqlx::query("INSERT INTO outbox (id, event_id, kind, body) VALUES ($1, $1, 'payment', '{}')")
+    sqlx::query("INSERT INTO outbox (id, event_id, kind, body) VALUES ($1, $1, 'escrow_purchase', '{}')")
         .bind(format!("{}:0", poisoned.signature))
         .execute(db.store.pool())
         .await
         .unwrap();
 
     h.indexer.poll_all(&CancellationToken::new()).await.expect("dead-lettered, not stalled");
-    let review: Option<String> = scalar(&db, "SELECT review FROM tx_seen WHERE signature = $1", &poisoned.signature).await;
+    let review: Option<String> =
+        scalar(&db, "SELECT review FROM tx_seen WHERE signature = $1", &poisoned.signature).await;
     let review = review.expect("dead-letter marker");
     assert!(review.starts_with("dead_letter: SQLSTATE 23505"), "{review}");
     assert!(event_ids(&db, &poisoned.signature).await.is_empty(), "no partial effects");
     assert_eq!(event_ids(&db, &next.signature).await.len(), 1);
-    let w = db.store.watched_one(&payout).await.unwrap().unwrap();
+    let w = db.store.watched_one(&sale).await.unwrap().unwrap();
     assert_eq!(w.cursor_signature.as_deref(), Some(next.signature.as_str()));
     assert_eq!(metric(&h.metrics, r#"indexer_tx_review_total{reason="dead_letter"}"#), Some(1.0));
     let listed = db.store.needs_review(10).await.unwrap();
@@ -186,7 +183,7 @@ async fn truncated_escrow_logs_are_flagged_for_review_not_silently_dropped() {
     let (buyer, payout, sale, asset, coll) =
         (random_pubkey(), random_pubkey(), random_pubkey(), random_pubkey(), random_pubkey());
     db.store.watch(ESCROW, WatchKind::Program).await.unwrap();
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
 
     // Escrow buy whose `Program data:` line was cut off by the log limit.
     let escrow = TxBuilder::new(10, &buyer)
@@ -198,19 +195,21 @@ async fn truncated_escrow_logs_are_flagged_for_review_not_silently_dropped() {
         )
         .truncate_logs(3)
         .build();
-    // Truncated logs on a tx without the escrow program: payments are decoded
-    // from instructions, so nothing is lost and no review is needed.
-    let pay = TxBuilder::new(11, &buyer).transfer(&buyer, &payout, 7).memo("o7").truncate_logs(1).build();
+    // Truncated logs on a tx that never invokes the escrow program (it only
+    // touches the watched sale PDA, e.g. a rent top-up): nothing can be lost,
+    // so no review is needed.
+    let other = TxBuilder::new(11, &buyer).transfer(&buyer, &sale, 7).truncate_logs(1).build();
     chain.push_tx(&escrow);
-    chain.push_tx(&pay);
+    chain.push_tx(&other);
     h.indexer.poll_all(&CancellationToken::new()).await.unwrap();
 
-    let review: Option<String> = scalar(&db, "SELECT review FROM tx_seen WHERE signature = $1", &escrow.signature).await;
+    let review: Option<String> =
+        scalar(&db, "SELECT review FROM tx_seen WHERE signature = $1", &escrow.signature).await;
     assert_eq!(review.as_deref(), Some("log_truncated"));
     assert!(event_ids(&db, &escrow.signature).await.is_empty());
-    let review: Option<String> = scalar(&db, "SELECT review FROM tx_seen WHERE signature = $1", &pay.signature).await;
+    let review: Option<String> = scalar(&db, "SELECT review FROM tx_seen WHERE signature = $1", &other.signature).await;
     assert_eq!(review, None);
-    assert_eq!(event_ids(&db, &pay.signature).await, vec![(0, "payment".to_owned())]);
+    assert!(event_ids(&db, &other.signature).await.is_empty());
     assert_eq!(metric(&h.metrics, r#"indexer_tx_review_total{reason="log_truncated"}"#), Some(1.0));
     db.cleanup().await;
 }
@@ -314,10 +313,10 @@ async fn revert_cancels_an_undelivered_original_which_is_then_never_delivered() 
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
     let h = indexer(&db.store, chain.clone(), 1000);
-    let (payer, payout) = (random_pubkey(), random_pubkey());
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
-    let pay = payment_tx(1_000, &payer, &payout, "o1", 5);
-    chain.push_tx(&pay);
+    let (buyer, sale) = (random_pubkey(), random_pubkey());
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
+    let buy = buy_tx(1_000, &buyer, &sale, "o1", 5);
+    chain.push_tx(&buy);
     h.indexer.poll_all(&CancellationToken::new()).await.unwrap();
 
     // Server down: the original backs off.
@@ -327,17 +326,18 @@ async fn revert_cancels_an_undelivered_original_which_is_then_never_delivered() 
     assert_eq!(d.run_once().await.unwrap().failed, 1);
 
     // Meanwhile the tx is dropped by the cluster and reverted.
-    chain.drop_tx(&pay.signature);
+    chain.drop_tx(&buy.signature);
     chain.set_slot(1_200);
     let fin = Finalizer::new(chain.clone(), db.store.clone(), h.indexer.clone(), h.sync.clone());
     assert_eq!(fin.run_once().await.unwrap().reverted, 1);
-    let original = format!("{}:0", pay.signature);
+    let original = format!("{}:0", buy.signature);
     let cancelled: bool =
-        scalar(&db, "SELECT cancelled_at IS NOT NULL AND delivered_at IS NULL FROM outbox WHERE id = $1", &original).await;
+        scalar(&db, "SELECT cancelled_at IS NOT NULL AND delivered_at IS NULL FROM outbox WHERE id = $1", &original)
+            .await;
     assert!(cancelled);
     assert_eq!(db.count("SELECT count(*) FROM outbox WHERE kind = 'reverted'").await, 0, "nothing to take back");
 
-    // After the backoff elapses nothing is delivered: no payment, no reverted.
+    // After the backoff elapses nothing is delivered: no purchase, no reverted.
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(d.run_once().await.unwrap().claimed, 0);
     assert!(sink.ids().is_empty());
@@ -350,10 +350,10 @@ async fn revert_waits_for_an_in_flight_delivery_then_sends_the_notice_after_it()
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
     let h = indexer(&db.store, chain.clone(), 1000);
-    let (payer, payout) = (random_pubkey(), random_pubkey());
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
-    let pay = payment_tx(1_000, &payer, &payout, "o1", 5);
-    chain.push_tx(&pay);
+    let (buyer, sale) = (random_pubkey(), random_pubkey());
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
+    let buy = buy_tx(1_000, &buyer, &sale, "o1", 5);
+    chain.push_tx(&buy);
     h.indexer.poll_all(&CancellationToken::new()).await.unwrap();
 
     let sink = Arc::new(Sink::default());
@@ -368,7 +368,7 @@ async fn revert_waits_for_an_in_flight_delivery_then_sends_the_notice_after_it()
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    chain.drop_tx(&pay.signature);
+    chain.drop_tx(&buy.signature);
     chain.set_slot(1_200);
     let fin = Finalizer::new(chain.clone(), db.store.clone(), h.indexer.clone(), h.sync.clone());
     // Blocks on the original's row lock until the delivery committed.
@@ -378,7 +378,7 @@ async fn revert_waits_for_an_in_flight_delivery_then_sends_the_notice_after_it()
 
     sink.delay_ms.store(0, Ordering::SeqCst);
     assert_eq!(d.run_once().await.unwrap().delivered, 1);
-    let original = format!("{}:0", pay.signature);
+    let original = format!("{}:0", buy.signature);
     assert_eq!(sink.ids(), vec![original.clone(), format!("{original}:reverted")]);
     db.cleanup().await;
 }
@@ -391,12 +391,12 @@ async fn finalizer_only_reverts_provably_dropped_transactions() {
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
     let h = indexer(&db.store, chain.clone(), 1000);
-    let (payer, payout) = (random_pubkey(), random_pubkey());
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
-    let old_history = payment_tx(900, &payer, &payout, "old", 1);
-    let fetchable = payment_tx(1_000, &payer, &payout, "fetchable", 1);
-    let live_hash = payment_tx(1_001, &payer, &payout, "livehash", 1);
-    let gone = payment_tx(1_002, &payer, &payout, "gone", 1);
+    let (buyer, sale) = (random_pubkey(), random_pubkey());
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
+    let old_history = buy_tx(900, &buyer, &sale, "old", 1);
+    let fetchable = buy_tx(1_000, &buyer, &sale, "fetchable", 1);
+    let live_hash = buy_tx(1_001, &buyer, &sale, "livehash", 1);
+    let gone = buy_tx(1_002, &buyer, &sale, "gone", 1);
     for t in [&old_history, &fetchable, &live_hash, &gone] {
         chain.push_tx(t);
     }
@@ -417,10 +417,8 @@ async fn finalizer_only_reverts_provably_dropped_transactions() {
     let fin = Finalizer::new(chain.clone(), db.store.clone(), h.indexer.clone(), h.sync.clone());
     let s = fin.run_once().await.unwrap();
     assert_eq!((s.checked, s.reverted, s.undetermined), (4, 1, 3));
-    let reverted: Vec<String> = sqlx::query_scalar("SELECT signature FROM tx_seen WHERE reverted")
-        .fetch_all(db.store.pool())
-        .await
-        .unwrap();
+    let reverted: Vec<String> =
+        sqlx::query_scalar("SELECT signature FROM tx_seen WHERE reverted").fetch_all(db.store.pool()).await.unwrap();
     assert_eq!(reverted, vec![gone.signature.clone()]);
     db.cleanup().await;
 }
@@ -431,12 +429,10 @@ async fn finalizer_drains_a_backlog_larger_than_one_batch_and_skips_failed_txs()
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
     let h = indexer(&db.store, chain.clone(), 1000);
-    let (payer, payout) = (random_pubkey(), random_pubkey());
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
-    let ok: Vec<BuiltTx> = (0..10).map(|i| payment_tx(100 + i, &payer, &payout, &format!("o{i}"), 1)).collect();
-    let failed: Vec<BuiltTx> = (0..5)
-        .map(|i| TxBuilder::new(200 + i, &payer).transfer(&payer, &payout, 1).memo("f").failed().build())
-        .collect();
+    let (buyer, sale) = (random_pubkey(), random_pubkey());
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
+    let ok: Vec<BuiltTx> = (0..10).map(|i| buy_tx(100 + i, &buyer, &sale, &format!("o{i}"), 1)).collect();
+    let failed: Vec<BuiltTx> = (0..5).map(|i| buy_builder(200 + i, &buyer, &sale, "f", 1).failed().build()).collect();
     for t in ok.iter().chain(&failed) {
         chain.push_tx(t);
     }
@@ -464,20 +460,20 @@ async fn signature_relanding_after_a_revert_is_flagged() {
     let db = require_db!();
     let chain = Arc::new(FakeChain::new());
     let h = indexer(&db.store, chain.clone(), 1000);
-    let (payer, payout) = (random_pubkey(), random_pubkey());
-    db.store.watch(&payout, WatchKind::Address).await.unwrap();
-    let pay = payment_tx(1_000, &payer, &payout, "o1", 5);
-    chain.push_tx(&pay);
+    let (buyer, sale) = (random_pubkey(), random_pubkey());
+    db.store.watch(&sale, WatchKind::Address).await.unwrap();
+    let buy = buy_tx(1_000, &buyer, &sale, "o1", 5);
+    chain.push_tx(&buy);
     h.indexer.poll_all(&CancellationToken::new()).await.unwrap();
-    chain.drop_tx(&pay.signature);
+    chain.drop_tx(&buy.signature);
     chain.set_slot(1_200);
     let fin = Finalizer::new(chain.clone(), db.store.clone(), h.indexer.clone(), h.sync.clone());
     assert_eq!(fin.run_once().await.unwrap().reverted, 1);
 
     // The "dropped" tx shows up on chain after all.
-    chain.push_tx(&pay);
+    chain.push_tx(&buy);
     h.indexer.poll_all(&CancellationToken::new()).await.unwrap();
-    let review: Option<String> = scalar(&db, "SELECT review FROM tx_seen WHERE signature = $1", &pay.signature).await;
+    let review: Option<String> = scalar(&db, "SELECT review FROM tx_seen WHERE signature = $1", &buy.signature).await;
     assert_eq!(review.as_deref(), Some("relanded_after_revert"));
     assert_eq!(metric(&h.metrics, r#"indexer_tx_review_total{reason="relanded_after_revert"}"#), Some(1.0));
     // Seen again later: no double counting.

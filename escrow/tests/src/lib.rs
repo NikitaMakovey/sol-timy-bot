@@ -54,15 +54,9 @@ impl Env {
     pub fn new() -> Self {
         let mut svm = LiteSVM::new();
         let so = program_so_path();
-        assert!(
-            so.exists(),
-            "{} missing — build it first: cd escrow && make build",
-            so.display()
-        );
-        svm.add_program_from_file(PROGRAM_ID, &so)
-            .expect("load timy_escrow.so");
-        svm.add_program_from_file(MPL_CORE_ID, mpl_core_so_path())
-            .expect("load mpl_core.so");
+        assert!(so.exists(), "{} missing — build it first: cd escrow && make build", so.display());
+        svm.add_program_from_file(PROGRAM_ID, &so).expect("load timy_escrow.so");
+        svm.add_program_from_file(MPL_CORE_ID, mpl_core_so_path()).expect("load mpl_core.so");
         Self { svm }
     }
 
@@ -81,22 +75,15 @@ impl Env {
     /// afterwards so that a byte-identical retry is a *new* transaction rather
     /// than an `AlreadyProcessed` duplicate.
     pub fn send(&mut self, ixs: &[Instruction], signers: &[&Keypair]) -> TxResult {
-        let tx = Transaction::new_signed_with_payer(
-            ixs,
-            Some(&signers[0].pubkey()),
-            signers,
-            self.svm.latest_blockhash(),
-        );
+        let tx =
+            Transaction::new_signed_with_payer(ixs, Some(&signers[0].pubkey()), signers, self.svm.latest_blockhash());
         let res = self.svm.send_transaction(tx);
         self.svm.expire_blockhash();
         res
     }
 
     pub fn account_data(&self, key: &Pubkey) -> Vec<u8> {
-        self.svm
-            .get_account(key)
-            .unwrap_or_else(|| panic!("account {key} missing"))
-            .data
+        self.svm.get_account(key).unwrap_or_else(|| panic!("account {key} missing")).data
     }
 
     pub fn sale(&self, sale: &Pubkey) -> client::SaleAccount {
@@ -122,8 +109,7 @@ impl Env {
 
     /// Create a plain Core collection whose update authority is `authority`.
     pub fn create_collection(&mut self, authority: &Keypair) -> Pubkey {
-        self.create_collection_with(authority, &[], &[])
-            .expect("CreateCollectionV2")
+        self.create_collection_with(authority, &[], &[]).expect("CreateCollectionV2")
     }
 
     /// Create a Core collection (`CreateCollectionV2`) with collection-level
@@ -193,7 +179,13 @@ impl Env {
     }
 
     /// Transfer `asset` from `authority` (owner or transfer delegate) to `new_owner`.
-    pub fn core_transfer(&mut self, authority: &Keypair, asset: &Pubkey, collection: &Pubkey, new_owner: &Pubkey) -> TxResult {
+    pub fn core_transfer(
+        &mut self,
+        authority: &Keypair,
+        asset: &Pubkey,
+        collection: &Pubkey,
+        new_owner: &Pubkey,
+    ) -> TxResult {
         let ix = Instruction {
             program_id: MPL_CORE_ID,
             accounts: vec![
@@ -221,11 +213,7 @@ impl Env {
                 AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
                 AccountMeta::new_readonly(MPL_CORE_ID, false),
             ],
-            data: vec![
-                mpl_core::UPDATE_COLLECTION_PLUGIN_V1,
-                mpl_core::PLUGIN_PERMANENT_FREEZE_DELEGATE,
-                frozen as u8,
-            ],
+            data: vec![mpl_core::UPDATE_COLLECTION_PLUGIN_V1, mpl_core::PLUGIN_PERMANENT_FREEZE_DELEGATE, frozen as u8],
         };
         self.send(&[ix], &[authority])
     }
@@ -255,12 +243,18 @@ pub mod mpl_core {
     #[derive(Clone, Copy, Debug)]
     pub enum Plugin {
         /// `FreezeDelegate { frozen }`, owner-managed (authority Owner).
-        FreezeDelegate { frozen: bool },
+        FreezeDelegate {
+            frozen: bool,
+        },
         /// `TransferDelegate {}` delegated to `to`.
-        TransferDelegate { to: Pubkey },
+        TransferDelegate {
+            to: Pubkey,
+        },
         /// `Attributes { attribute_list: [] }` (harmless).
         Attributes,
-        PermanentFreezeDelegate { frozen: bool },
+        PermanentFreezeDelegate {
+            frozen: bool,
+        },
         PermanentTransferDelegate,
         PermanentBurnDelegate,
     }
@@ -374,13 +368,9 @@ pub fn custom_error(res: &TxResult) -> Option<u32> {
 pub fn assert_custom_err(res: &TxResult, code: u32) {
     match res {
         Ok(m) => panic!("expected error {code}, tx succeeded. logs:\n{}", m.logs.join("\n")),
-        Err(f) => assert_eq!(
-            custom_error(res),
-            Some(code),
-            "unexpected error {:?}; logs:\n{}",
-            f.err,
-            f.meta.logs.join("\n")
-        ),
+        Err(f) => {
+            assert_eq!(custom_error(res), Some(code), "unexpected error {:?}; logs:\n{}", f.err, f.meta.logs.join("\n"))
+        }
     }
 }
 
@@ -427,25 +417,10 @@ impl Fixture {
         let event_id = client::event_id_from_server_id(&format!("evt-{}", Pubkey::new_unique()));
         let (sale, _) = client::find_sale_pda(&host.pubkey(), &event_id);
         ok(env.send(
-            &[client::ix::create_sale(
-                &host.pubkey(),
-                &payout,
-                &collection,
-                event_id,
-                price_lamports,
-                max_per_wallet,
-            )],
+            &[client::ix::create_sale(&host.pubkey(), &payout, &collection, event_id, price_lamports, max_per_wallet)],
             &[&host],
         ));
-        let mut f = Self {
-            env,
-            host,
-            payout,
-            collection,
-            event_id,
-            sale,
-            assets: Vec::with_capacity(n_assets),
-        };
+        let mut f = Self { env, host, payout, collection, event_id, sale, assets: Vec::with_capacity(n_assets) };
         for i in 0..n_assets {
             let asset = f.mint_and_deposit(&format!("Ticket #{i}"));
             f.assets.push(asset);
@@ -457,10 +432,7 @@ impl Fixture {
     pub fn mint_and_deposit(&mut self, name: &str) -> Pubkey {
         let host = self.host.insecure_clone();
         let asset = self.env.create_asset(&host, &self.collection, &host.pubkey(), name);
-        ok(self.env.send(
-            &[client::ix::deposit(&host.pubkey(), &self.sale, &self.collection, &asset)],
-            &[&host],
-        ));
+        ok(self.env.send(&[client::ix::deposit(&host.pubkey(), &self.sale, &self.collection, &asset)], &[&host]));
         asset
     }
 
@@ -470,7 +442,13 @@ impl Fixture {
         self.buy_with_max(buyer, asset, order_id, price)
     }
 
-    pub fn buy_with_max(&mut self, buyer: &Keypair, asset: &Pubkey, order_id: &str, max_price_lamports: u64) -> TxResult {
+    pub fn buy_with_max(
+        &mut self,
+        buyer: &Keypair,
+        asset: &Pubkey,
+        order_id: &str,
+        max_price_lamports: u64,
+    ) -> TxResult {
         let ix = client::ix::buy(
             &buyer.pubkey(),
             &self.sale,

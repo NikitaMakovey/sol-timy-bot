@@ -23,8 +23,6 @@ export const env = {
   sessionSecret: str("SESSION_SECRET", "timy-dev-secret-do-not-use-in-prod"),
   rpcUrl: str("RPC_URL", "https://api.devnet.solana.com"),
   dasRpcUrl: process.env.DAS_RPC_URL?.trim() || null,
-  treasurySecret: process.env.TREASURY_SECRET?.trim() || null,
-  treasuryKeypairPath: process.env.TREASURY_KEYPAIR_PATH?.trim() || null,
   uploadDir: path.resolve(serverRoot, str("UPLOAD_DIR", "uploads")),
 
   // --- chain indexer (docs/ARCHITECTURE-rust.md §2–3); all optional ---
@@ -36,7 +34,7 @@ export const env = {
   indexerWebhookSecret: process.env.INDEXER_WEBHOOK_SECRET?.trim() || null,
   /** Per-request timeout for indexer calls before falling back to RPC/DAS. */
   indexerTimeoutMs: Number(str("INDEXER_TIMEOUT_MS", "2500")),
-  /** `timy_escrow` program id (escrow sale mode). */
+  /** `timy_escrow` program id — the only sale path. */
   escrowProgramId: str("ESCROW_PROGRAM_ID", DEFAULT_ESCROW_PROGRAM_ID),
 };
 

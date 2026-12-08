@@ -153,10 +153,7 @@ pub mod ix {
     ) -> Instruction {
         Instruction {
             program_id: PROGRAM_ID,
-            accounts: vec![
-                AccountMeta::new_readonly(*host, true),
-                AccountMeta::new(*sale, false),
-            ],
+            accounts: vec![AccountMeta::new_readonly(*host, true), AccountMeta::new(*sale, false)],
             data: data(
                 discriminator::UPDATE_SALE,
                 &[
@@ -286,9 +283,7 @@ impl SaleAccount {
 
     pub fn try_from_bytes(data: &[u8]) -> Result<Self, ClientError> {
         const E: ClientError = ClientError::BadAccount("Sale");
-        let body = data
-            .strip_prefix(&discriminator::SALE_ACCOUNT)
-            .ok_or(E)?;
+        let body = data.strip_prefix(&discriminator::SALE_ACCOUNT).ok_or(E)?;
         let mut c = Cursor(body);
         let mut parse = || -> Option<Self> {
             Some(Self {
@@ -328,18 +323,10 @@ impl ReceiptAccount {
 
     pub fn try_from_bytes(data: &[u8]) -> Result<Self, ClientError> {
         const E: ClientError = ClientError::BadAccount("Receipt");
-        let body = data
-            .strip_prefix(&discriminator::RECEIPT_ACCOUNT)
-            .ok_or(E)?;
+        let body = data.strip_prefix(&discriminator::RECEIPT_ACCOUNT).ok_or(E)?;
         let mut c = Cursor(body);
-        let mut parse = || -> Option<Self> {
-            Some(Self {
-                sale: c.pubkey()?,
-                buyer: c.pubkey()?,
-                count: c.u16()?,
-                bump: c.u8()?,
-            })
-        };
+        let mut parse =
+            || -> Option<Self> { Some(Self { sale: c.pubkey()?, buyer: c.pubkey()?, count: c.u16()?, bump: c.u8()? }) };
         parse().ok_or(E)
     }
 }
@@ -407,19 +394,11 @@ pub fn decode_event(bytes: &[u8]) -> Result<Option<EscrowEvent>, ClientError> {
         })()
         .ok_or(ClientError::BadEvent("TicketPurchased"))?,
         discriminator::TICKET_DEPOSITED => (|| {
-            Some(EscrowEvent::Deposited(TicketDeposited {
-                sale: c.pubkey()?,
-                asset: c.pubkey()?,
-                listed: c.u32()?,
-            }))
+            Some(EscrowEvent::Deposited(TicketDeposited { sale: c.pubkey()?, asset: c.pubkey()?, listed: c.u32()? }))
         })()
         .ok_or(ClientError::BadEvent("TicketDeposited"))?,
         discriminator::TICKET_WITHDRAWN => (|| {
-            Some(EscrowEvent::Withdrawn(TicketWithdrawn {
-                sale: c.pubkey()?,
-                asset: c.pubkey()?,
-                withdrawn: c.u32()?,
-            }))
+            Some(EscrowEvent::Withdrawn(TicketWithdrawn { sale: c.pubkey()?, asset: c.pubkey()?, withdrawn: c.u32()? }))
         })()
         .ok_or(ClientError::BadEvent("TicketWithdrawn"))?,
         _ => return Ok(None),
@@ -467,9 +446,7 @@ pub fn parse_events_for_program<S: AsRef<str>>(
             };
             match verb {
                 "invoke" => stack.push(id.to_string()),
-                "success" | "failed:" | "failed"
-                    if stack.last().map(String::as_str) == Some(id) =>
-                {
+                "success" | "failed:" | "failed" if stack.last().map(String::as_str) == Some(id) => {
                     stack.pop();
                 }
                 _ => {}
@@ -546,10 +523,7 @@ mod tests {
         assert_eq!(order_id_from_order_ref(&[0; 32]).unwrap(), "");
         let max = "a".repeat(32);
         assert_eq!(order_id_from_order_ref(&order_ref_from_order_id(&max).unwrap()).unwrap(), max);
-        assert_eq!(
-            order_ref_from_order_id(&"a".repeat(33)),
-            Err(ClientError::OrderIdTooLong(33))
-        );
+        assert_eq!(order_ref_from_order_id(&"a".repeat(33)), Err(ClientError::OrderIdTooLong(33)));
     }
 
     #[test]

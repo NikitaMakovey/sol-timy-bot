@@ -9,8 +9,6 @@ export interface User extends PublicUser {
   contact: string | null;
 }
 
-export type SellMode = "treasury" | "escrow" | "host_signed";
-
 export interface EventTeaser {
   id: string;
   title: string;
@@ -22,9 +20,8 @@ export interface EventTeaser {
   priceLamports: number;
   collectionAddress: string;
   collectionName: string | null;
-  sellMode: SellMode;
-  /** Sale PDA of the timy_escrow program (sellMode = "escrow"); null until the host signs create_sale */
-  escrowSale?: string | null;
+  /** Sale PDA of the timy_escrow program (derived from host + event id; exists on chain once the host signs create_sale) */
+  escrowSale: string;
   status: "draft" | "published" | "ended";
   hostWallet: string;
   host: PublicUser | null;
@@ -61,22 +58,16 @@ export interface EventDetailResponse {
 export interface Order {
   id: string;
   eventId: string;
-  status: "pending" | "paid" | "fulfilled" | "refund_due" | "failed";
+  status: "pending" | "fulfilled" | "failed";
   priceLamports: number;
   nftMint: string | null;
-  paymentSig: string | null;
-  transferSig: string | null;
+  /** The atomic `timy_escrow::buy` transaction (payment + NFT delivery) */
+  buySig: string | null;
   failReason: string | null;
   createdAt: string;
 }
 
-export interface PaymentIntent {
-  payTo: string;
-  lamports: number;
-  memo: string;
-}
-
-/** Returned by POST /events/:id/orders for sellMode = "escrow" (contract §3). */
+/** Returned by POST /events/:id/orders (contract §3). */
 export interface EscrowIntent {
   mode: "escrow";
   programId: string;
@@ -94,7 +85,7 @@ export interface EscrowIntent {
   maxPriceLamports?: string;
 }
 
-/** Escrow parameters attached to an event by the server (sellMode = "escrow"). */
+/** Escrow parameters attached to an event by the server. */
 export interface EventEscrowInfo {
   programId: string;
   sale: string;
@@ -106,8 +97,7 @@ export interface EventEscrowInfo {
 
 export interface CreateOrderResponse {
   order: Order;
-  payment: PaymentIntent | null;
-  escrow?: EscrowIntent | null;
+  escrow: EscrowIntent;
 }
 
 export interface Ticket {
@@ -119,8 +109,24 @@ export interface Ticket {
 }
 
 export interface DashboardResponse {
-  sellerWallet: string | null;
-  inventory: { available: Array<{ id: string; name: string; image: string | null }>; error: string | null };
+  escrow: EventEscrowInfo & {
+    /** On-chain Sale state; `null` = could not be read (RPC down) */
+    onChain:
+      | { initialized: false }
+      | {
+          initialized: true;
+          host: string;
+          payout: string;
+          collection: string;
+          priceLamports: number;
+          maxPerWallet: number;
+          listed: number;
+          sold: number;
+          withdrawn: number;
+          paused: boolean;
+        }
+      | null;
+  };
   soldCount: number;
   checkedInCount: number;
   orders: Array<{
@@ -128,8 +134,7 @@ export interface DashboardResponse {
     status: Order["status"];
     priceLamports: number;
     nftMint: string | null;
-    paymentSig: string | null;
-    transferSig: string | null;
+    buySig: string | null;
     failReason: string | null;
     createdAt: string;
     buyer: PublicUser | null;

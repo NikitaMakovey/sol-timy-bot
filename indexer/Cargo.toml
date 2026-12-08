@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 publish = false
-description = "Chain indexer for SolTimy: memo payments, timy_escrow events, Core ownership, webhook outbox"
+description = "Chain indexer for SolTimy: timy_escrow events, Core ownership, webhook outbox"
 
 [workspace]
 

@@ -4,20 +4,19 @@ This document is the **binding contract** between the Rust components and the
 TypeScript app. Byte layouts, seeds, event shapes and HTTP/webhook payloads
 below must be implemented exactly; tests in each component assert them.
 
-## Why (problems in the TS MVP this solves)
+## Overview
 
-| MVP behaviour (server/src) | Problem | Rust replacement |
-|---|---|---|
-| `lib/payment.ts` polls `getParsedTransaction` 4× using a signature the *client* sends | if the buyer closes the tab after paying, the order is never paid; RPC load scales with users | **indexer** detects memo payments itself and pushes a webhook |
-| `lib/locks.ts` in-process mutex + two-step pay-then-transfer | cannot scale past 1 instance; "paid but sold out" → `refund_due`, manual refund | **escrow program**: payment and NFT transfer in ONE atomic instruction — no refunds possible |
-| treasury hot key holds NFTs (`sellMode=treasury`) | custodial; key compromise = all inventory | escrow: NFTs held by a PDA, the platform holds **no key** |
-| `host_signed` returns 501 | — | `sellMode = "escrow"` implemented end-to-end |
-| ownership via DAS (external, paid) or full GPA scan per request | latency + vendor dependency | indexer keeps a slot-versioned ownership table in Postgres, O(1) reads |
+Tickets are sold only through the non-custodial `timy_escrow` program: the buyer's `buy`
+transaction pays the host and moves the Core NFT in one instruction. The server holds no
+keypair and never signs. The indexer watches the chain and pushes HMAC-signed webhooks to
+the server; the client-driven `/orders/:id/confirm` is the fallback when no indexer is
+configured. Why it is built this way (the custodial MVP it replaced) is in
+[`CASE-STUDY.md`](./CASE-STUDY.md).
 
 ```
            ┌──────────── Solana (devnet / test-validator) ─────────────┐
+ host  ──tx──▶ timy_escrow::create_sale / deposit / withdraw           │
  buyer ──tx──▶ timy_escrow::buy ──CPI──▶ mpl-core TransferV1           │
- buyer ──tx──▶ System transfer + Memo(orderId)  (legacy treasury mode)  │
            └───────────────┬───────────────────────────────────────────┘
                  WS logsSubscribe (hint) + getSignaturesForAddress (truth)
                            ▼
@@ -44,7 +43,8 @@ below must be implemented exactly; tests in each component assert them.
 ### Accounts
 
 `Sale` PDA, seeds `[b"sale", host, event_id]` (`host` = the host wallet pubkey,
-`event_id: [u8;32] = sha256(utf8(server Event.id))`). The host is part of the seeds so
+`event_id: [u8;32] = sha256(utf8(server Event.id))`; new Event ids are UUIDs generated before
+the insert, so the Sale PDA is known at creation). The host is part of the seeds so
 that nobody can pre-create ("squat") the Sale of a host's event with a public Event.id.
 Anchor account (8-byte discriminator) with fields in this order (borsh):
 
@@ -125,7 +125,8 @@ TicketWithdrawn { sale: Pubkey, asset: Pubkey, withdrawn: u32 }
 - **Sources** (behind a `ChainSource` trait so tests can inject):
   - *Truth*: per watched address, `getSignaturesForAddress` paged backwards to
     the stored cursor (`until`), processed oldest→newest. Watched = escrow
-    program id + payout wallets + collections registered via `/v1/watch`.
+    program id (always) + addresses (e.g. Sale PDAs) and collections registered
+    via `/v1/watch`.
   - *Hint*: WebSocket `logsSubscribe { mentions: [addr] }` triggers an
     immediate poll of that address (low latency); periodic poll covers WS gaps.
   - Ownership: initial `getProgramAccounts(mpl-core, memcmp update_authority =
@@ -135,9 +136,6 @@ TicketWithdrawn { sale: Pubkey, asset: Pubkey, withdrawn: u32 }
     nothing committed) if the answering node is behind the tx; a completed
     snapshot records `watched_addresses.snapshot_slot`.
 - **Decoder**: from a `getTransaction(json, maxSupportedTransactionVersion 0)` result:
-  - `payment`: a top-level SPL Memo ix (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`
-    or v1 `Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo`) whose text is an order id,
-    plus System transfers to a watched payout wallet; sums lamports per payout.
   - `escrow_purchase` / `deposit` / `withdraw`: decode `Program data:` log lines
     emitted while `8M89…` is the executing program; verify discriminator.
     Log frames map to top-level instructions skipping precompiles (Ed25519,
@@ -167,7 +165,11 @@ TicketWithdrawn { sale: Pubkey, asset: Pubkey, withdrawn: u32 }
   get `delivered_at`. Multiple indexer replicas are safe.
 - **HTTP API** (axum, default `:8790`, bearer `INDEXER_API_TOKEN` on writes):
   - `GET /health` → `{ok, lastSlot, lagSlots}`
-  - `GET /metrics` (Prometheus text): `indexer_tx_processed_total`, `indexer_events_emitted_total{kind}`, `indexer_webhook_delivery_seconds` histogram, `indexer_detect_latency_seconds` (block_time → processed), `indexer_outbox_pending`.
+  - `GET /metrics` (Prometheus text): `indexer_tx_processed_total`, `indexer_events_emitted_total{kind}`
+    (`kind` ∈ `escrow_purchase|deposit|withdraw|reverted`), `indexer_webhook_delivery_seconds` histogram,
+    `indexer_webhook_attempts_total{result}`, `indexer_detect_latency_seconds` (block_time → processed),
+    `indexer_outbox_pending`, `indexer_rpc_errors_total{op}`, `indexer_tx_review_total{reason}`
+    (`reason` ∈ `log_truncated|dead_letter|relanded_after_revert`).
   - `POST /v1/watch` `{ addresses?: string[], collections?: string[] }`
   - `GET /v1/assets/:id` → `AssetDto`
   - `GET /v1/owners/:wallet/assets?collection=<c>` → `{ items: AssetDto[] }`
@@ -185,12 +187,11 @@ TicketWithdrawn { sale: Pubkey, asset: Pubkey, withdrawn: u32 }
 `x-timy-signature: hex(hmac_sha256(INDEXER_WEBHOOK_SECRET, raw_body))`, body:
 
 ```json
-{ "id": "<signature>:<ixIndex>", "kind": "payment|escrow_purchase|deposit|withdraw|reverted",
+{ "id": "<signature>:<ixIndex>", "kind": "escrow_purchase|deposit|withdraw|reverted",
   "slot": 123, "signature": "…", "commitment": "confirmed|finalized", "blockTime": 1700000000,
   "data": { … } }
 ```
 
-- `payment.data = { orderId, payer, payTo, lamports }` (lamports as string)
 - `escrow_purchase.data = { orderId, sale, eventIdHex, asset, buyer, payout, priceLamports }`
 - `deposit/withdraw.data = { sale, asset }`
 - `reverted.data = { originalId }`
@@ -199,15 +200,9 @@ Server must answer 2xx for duplicates (idempotent by `id`).
 
 ### Indexer wire details (as implemented in `indexer/`; precise where the above is silent)
 
-- `ixIndex`: `payment` → index of the first top-level System transfer to `payTo`
-  (one event per watched payout in the tx); escrow events → index of the top-level
-  instruction during which the escrow program logged the event (a 2nd/3rd event in the
-  same top-level ix gets `+1024·k`).
-- Memo rule: top-level memo text (trimmed) is an order id iff it matches
-  `[A-Za-z0-9_-]{1,64}`; other memos are ignored. Two *distinct* order-id memos in one
-  tx ⇒ ambiguous ⇒ no `payment`. Only top-level `Transfer`/`TransferWithSeed` count;
-  `payer` = fee payer (account 0). Underpayment is reported as-is (server decides).
-- u64 amounts are decimal strings: `payment.lamports` **and** `escrow_purchase.priceLamports`.
+- `ixIndex`: index of the top-level instruction during which the escrow program logged
+  the event (a 2nd/3rd event in the same top-level ix gets `+1024·k`).
+- u64 amounts are decimal strings (`escrow_purchase.priceLamports`).
   `escrow_purchase.orderId` is `null` if `order_ref` (trailing zeros stripped) is not a
   valid order id (`[A-Za-z0-9_-]{1,64}`; e.g. contains NUL or is not utf-8).
 - Two events of one tx that would share an `ixIndex` get distinct ids (later one
@@ -226,27 +221,62 @@ Server must answer 2xx for duplicates (idempotent by `id`).
   of the last fully completed poll round, `lagSlots` = current slot − `lastSlot`.
 - Assets whose account is closed / reset to `Uninitialized` (burn) are hidden from reads.
 
-## 3. Server integration (TypeScript, minimal)
+## 3. Server integration (TypeScript)
 
-- env: `INDEXER_URL`, `INDEXER_API_TOKEN`, `INDEXER_WEBHOOK_SECRET`, `ESCROW_PROGRAM_ID`.
+- env: `INDEXER_URL`, `INDEXER_API_TOKEN`, `INDEXER_WEBHOOK_SECRET`, `INDEXER_TIMEOUT_MS`,
+  `ESCROW_PROGRAM_ID` (all optional; without `INDEXER_URL` the server uses RPC/DAS only and
+  the webhook endpoint answers 503 without `INDEXER_WEBHOOK_SECRET`). The server holds no
+  keypair.
 - `lib/assets.ts`: when `INDEXER_URL` set, ownership reads go to the indexer only for
   collections whose `GET /v1/collections/:c` says `watched && snapshotSlot != null`;
-  otherwise (and on error) RPC/DAS. Host-inventory checks always use RPC.
-- `reverted` whose original was never received is stored as a tombstone, so a late
-  original with that id is ignored.
-- `routes/internal.ts`: verify HMAC (timing-safe), dedupe by `id`; `payment` → mark pending order paid + fulfill (same as `/confirm`); `escrow_purchase` → order fulfilled + Ticket upsert (unique `nftMint`).
-- `sellMode = "escrow"` replaces `host_signed`: `Event.escrowSale` (Sale PDA, seeds `[b"sale", host, event_id]`). Order creation returns `{ mode: "escrow", programId, sale, asset, orderRef, priceLamports, maxPriceLamports }` (`maxPriceLamports` = quoted on-chain price as a u64 decimal string, encoded into the `buy` ix); client builds the `buy` ix and refuses to sign if the live Sale price differs from the price shown; `/orders/:id/confirm` verifies the tx's `TicketPurchased` log as a fallback to the webhook.
-- The on-chain Sale must match the event (`event_id`, collection, host, payout) or orders answer 409 `sale_mismatch`. A buyer's open pending order is reused (re-reserved if its asset is gone) instead of counting against `max_per_wallet`; `POST /orders/:id/cancel` (owner, escrow, pending → `failed`/`cancelled`) releases it after a failed buy.
-- `PATCH /events/:id` on an escrow event may set `priceLamports` only to the price already on chain (409 `price_not_on_chain`; send `update_sale` first).
-- Event create/update registers payout wallet, collection and sale with `/v1/watch`.
+  otherwise (and on error/timeout) RPC/DAS. Only Metaplex Core collections are accepted.
+- `routes/internal.ts`: verify HMAC over the raw body (timing-safe), dedupe by `id`
+  (`ProcessedChainEvent`, written only after the event was applied).
+  - `escrow_purchase` → the Sale must belong to a known event with a matching `eventIdHex`;
+    the Ticket is upserted (unique `nftMint`) and the matching order is set `fulfilled` with
+    `buySig`, whatever its local state (an expired or cancelled reservation included: the
+    on-chain buy already happened).
+  - `deposit` / `withdraw` → recorded only (inventory is derived from chain ownership).
+  - `reverted` → the original is marked `revertedAt`; an applied purchase keeps its order
+    status and Ticket row, and the order gets `failReason = chain_reverted:<originalId>` for
+    the host. A `reverted` whose original was never received is stored as a tombstone under
+    the original id, so a late original is ignored.
+  - a well-formed, correctly signed envelope of any other kind is answered 200 and recorded
+    as `ignored:unsupported_kind`; a `kind` that is not a lowercase identifier gets 400.
+    Unknown sale / no matching order → 200 `ignored:<reason>`; transient DB errors → 5xx
+    (not recorded, so the indexer retries).
+- Event creation: the collection must be a Core collection whose update authority is the
+  host (400 `collection_not_controlled`). `Event.escrowSale` = Sale PDA
+  (seeds `[b"sale", host, sha256(Event.id)]`), derived at creation; the host then signs
+  `create_sale` in the web app. Orders answer 409 `sale_not_initialized` until it exists.
+- `POST /events/:id/orders` → `{ order, escrow }`, `escrow = { mode: "escrow", programId,
+  sale, asset, collection, payout, receipt, orderRef, orderRefEncoding: "hex", priceLamports,
+  maxPriceLamports, instruction }` (`maxPriceLamports` = quoted on-chain price as a u64
+  decimal string, already encoded in `instruction.data`). The client refuses to sign if the
+  live Sale price differs from the price shown. Reservations are serialized per event by an
+  in-process lock and expire after 15 min.
+- The on-chain Sale must match the event (`event_id`, collection, host, payout) or orders
+  answer 409 `sale_mismatch` (`sale_paused` when paused). A buyer's open pending order is
+  reused (re-reserved if its asset is gone) instead of counting against `max_per_wallet`;
+  free sales are limited to one ticket per wallet off-chain too.
+- `POST /orders/:id/confirm { signature }` verifies the tx's `TicketPurchased` log (sale,
+  buyer, order_ref) and applies it exactly like the webhook (fallback path, idempotent with it).
+  `POST /orders/:id/cancel` (buyer, pending → `failed`/`cancelled`) releases the reservation
+  after a failed buy. Order status: `pending | fulfilled | failed`.
+- `PATCH /events/:id` may set `priceLamports` only to the price already on chain
+  (409 `price_not_on_chain`; send `update_sale` first); `payoutWallet` is immutable
+  (400 `payout_immutable`).
+- Event create/update (and server start, for all live events) registers the Sale PDA
+  (`addresses`) and the collection (`collections`) with `POST /v1/watch`, best effort.
 
 ## 4. Testing strategy
 
 | layer | tool | what |
 |---|---|---|
-| escrow unit/integration | `litesvm` + real `mpl_core.so` | every ix happy path + every error, atomicity (failed CPI ⇒ no lamports moved), wallet limit, concurrent buyers of same asset |
-| indexer unit | `cargo test` | memo/system/log decoders on recorded tx JSON fixtures, Core account parser, HMAC, backoff |
-| indexer DB | Postgres in Docker | idempotent reprocess, slot-monotonic upsert, SKIP LOCKED dispatcher with 2 workers |
-| end-to-end | `solana-test-validator` + Postgres + indexer + webhook sink | memo payment → webhook; escrow buy → webhook + ownership; indexer `kill -9` mid-stream → restart → no loss/no dup |
+| escrow unit/integration | `litesvm` + real `mpl_core.so` | every ix happy path + every error, atomicity (failed CPI ⇒ no lamports moved), wallet limit, concurrent buyers of same asset, forbidden plugins, price protection; `layout.rs`: client crate vs Anchor program |
+| indexer unit | `cargo test` | escrow log decoder (frame attribution, precompiles, truncated logs) on recorded tx JSON fixtures, Core account parser, HMAC, backoff, config |
+| indexer DB | Postgres in Docker | idempotent reprocess, cursor resume, slot-monotonic upsert, SKIP LOCKED dispatcher with 2 workers, finalizer promote/revert/cancel, dead-letter, API, forward migrations |
+| end-to-end | `solana-test-validator` + Postgres + indexer + webhook sink | escrow deposit/buy/withdraw → webhooks + ownership; indexer `kill -9` mid-stream → restart → no loss/no dup; finalization without re-send; TS↔Rust encoding cross-check |
 | load | Rust bin `loadgen` | N buyers race for M assets through escrow: exactly M succeed, 0 double-sales; detect-latency p50/p99 |
-| server | `tsx` script | webhook HMAC reject, duplicate delivery idempotent, escrow order flow |
+| server | `tsx` script (`npm run test:chain-events -w server`) | webhook HMAC reject, duplicate/concurrent delivery idempotent, reverted (incl. before original), unsupported kinds, escrow order flow + `/confirm`, indexer-backed reads |
+| web | `node --test` (`npm test -w web`) | escrow instruction builders and decoders; opt-in validator e2e and live devnet decode |

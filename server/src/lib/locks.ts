@@ -1,6 +1,6 @@
 /**
- * Per-key async mutex. Fulfillment for one event runs serialized so two
- * concurrent orders can never be assigned (or transfer) the same NFT.
+ * Per-key async mutex. Reservation and purchase application for one event
+ * run serialized so two concurrent orders are never assigned the same NFT.
  * In-process only — fine for the single-instance hackathon deployment.
  */
 const chains = new Map<string, Promise<unknown>>();

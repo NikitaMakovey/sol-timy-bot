@@ -20,7 +20,8 @@ use sqlx::{Connection, Executor, PgConnection, postgres::PgConnectOptions, postg
 use timy_indexer::{
     chain::ChainSource,
     config::Commitment,
-    fake::FakeChain,
+    decoder::escrow::encode,
+    fake::{BuiltTx, FakeChain, TxBuilder, random_pubkey},
     ingest::{Indexer, IngestConfig},
     metrics::Metrics,
     outbox::{self, SIGNATURE_HEADER},
@@ -50,6 +51,13 @@ macro_rules! require_db {
 
 impl TestDb {
     pub async fn create() -> Option<TestDb> {
+        let db = Self::create_unmigrated().await?;
+        db.store.migrate().await.expect("migrate");
+        Some(db)
+    }
+
+    /// A fresh, empty database (no migrations applied).
+    pub async fn create_unmigrated() -> Option<TestDb> {
         let admin_url = std::env::var("TEST_DATABASE_URL").ok()?;
         let name = format!("timy_test_{}", hex::encode(rand::random::<[u8; 6]>()));
         let mut admin = PgConnection::connect(&admin_url).await.expect("connect TEST_DATABASE_URL");
@@ -58,7 +66,6 @@ impl TestDb {
         let opts: PgConnectOptions = admin_url.parse::<PgConnectOptions>().unwrap().database(&name);
         let pool = PgPoolOptions::new().max_connections(20).connect_with(opts).await.expect("connect test db");
         let store = Store::from_pool(pool);
-        store.migrate().await.expect("migrate");
         Some(TestDb { store, admin_url, name })
     }
 
@@ -80,6 +87,23 @@ impl TestDb {
     pub async fn count(&self, sql: &'static str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(self.store.pool()).await.unwrap()
     }
+}
+
+/// An escrow `buy` of a fresh asset from `sale` by `buyer` for `price`
+/// lamports with order id `order` (one `escrow_purchase` at `ix_index` 0).
+/// Returns the builder so callers can still mark it failed, truncate logs, …
+pub fn buy_builder(slot: u64, buyer: &str, sale: &str, order: &str, price: u64) -> TxBuilder {
+    let (asset, payout, coll) = (random_pubkey(), random_pubkey(), random_pubkey());
+    TxBuilder::new(slot, buyer).escrow_ix(
+        ESCROW,
+        &[sale, &asset, &payout],
+        &[&coll],
+        &[encode::ticket_purchased(sale, &[1; 32], &asset, buyer, &payout, price, order, 1)],
+    )
+}
+
+pub fn buy_tx(slot: u64, buyer: &str, sale: &str, order: &str, price: u64) -> BuiltTx {
+    buy_builder(slot, buyer, sale, order, price).build()
 }
 
 pub struct Harness {

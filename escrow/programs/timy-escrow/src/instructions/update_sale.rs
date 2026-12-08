@@ -39,9 +39,6 @@ pub fn handler(
 /// A free sale must cap tickets per wallet, otherwise one wallet can drain the
 /// whole inventory by calling the program directly.
 pub fn check_free_sale_limit(price_lamports: u64, max_per_wallet: u16) -> Result<()> {
-    require!(
-        price_lamports > 0 || max_per_wallet >= 1,
-        EscrowError::FreeSaleNeedsLimit
-    );
+    require!(price_lamports > 0 || max_per_wallet >= 1, EscrowError::FreeSaleNeedsLimit);
     Ok(())
 }

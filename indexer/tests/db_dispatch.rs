@@ -23,15 +23,15 @@ async fn seed_outbox(db: &common::TestDb, n: usize) -> Vec<String> {
         .iter()
         .map(|id| {
             serde_json::json!({
-                "id": id, "kind": "payment", "slot": 1, "signature": id.trim_end_matches(":0"),
+                "id": id, "kind": "deposit", "slot": 1, "signature": id.trim_end_matches(":0"),
                 "commitment": "confirmed", "blockTime": null,
-                "data": { "orderId": "o", "payer": "p", "payTo": "q", "lamports": "1" }
+                "data": { "sale": "s", "asset": "a" }
             })
             .to_string()
         })
         .collect();
     sqlx::query(
-        "INSERT INTO outbox (id, event_id, kind, body) SELECT id, id, 'payment', body FROM UNNEST($1::text[], $2::text[]) AS u(id, body)",
+        "INSERT INTO outbox (id, event_id, kind, body) SELECT id, id, 'deposit', body FROM UNNEST($1::text[], $2::text[]) AS u(id, body)",
     )
     .bind(&ids)
     .bind(&bodies)

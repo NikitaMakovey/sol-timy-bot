@@ -11,21 +11,19 @@ import { indexer, toAssetInfo, type IndexerClient } from "./indexer.js";
 
 /**
  * Chain reads. The platform never mints — it only answers three questions:
- *  1. is this a real collection the host controls?          (verifyCollection)
+ *  1. is this a real Core collection the host controls?     (getCollectionInfo)
  *  2. which collection assets does wallet X hold right now? (listAssetsOwnedBy)
  *  3. who owns asset Y and which collection is it in?       (getAssetInfo)
  *
- * Preferred path is the DAS API (works for Core + Token-Metadata). Without a
- * DAS_RPC_URL we fall back to mpl-core account scans on the plain RPC, which
- * covers Core collections — enough to run the whole demo keylessly.
+ * Asset reads use the DAS API when DAS_RPC_URL is set, otherwise mpl-core
+ * account scans on the plain RPC (escrow sales are Core-only, so both work).
  *
  * When INDEXER_URL is set, (2) and (3) are answered by timy-indexer first
  * (O(1) reads from its slot-versioned ownership table); any indexer error,
  * timeout or "unknown asset" falls back to the DAS/RPC path below. Owner
  * listings come from the indexer only for collections it reports as watched
  * AND snapshotted: an empty list from an indexer that never indexed the
- * collection (Token-Metadata, or a Core collection not backfilled yet) would
- * otherwise read as "holds nothing".
+ * collection (not backfilled yet) would otherwise read as "holds nothing".
  */
 
 function indexerFallback(what: string, e: unknown): void {
@@ -40,15 +38,13 @@ export interface AssetInfo {
   collection: string | null;
   standard: "core" | "tm";
   compressed: boolean;
-  programmable: boolean;
 }
 
 export interface CollectionInfo {
   address: string;
   name: string;
-  standard: "core" | "tm";
-  /** wallets that count as "controlling" the collection (update authority / owner of the collection NFT) */
-  authorities: string[];
+  /** Core `CollectionV1.update_authority` — must be the host for `create_sale`. */
+  updateAuthority: string;
 }
 
 async function dasCall<T>(method: string, params: unknown): Promise<T> {
@@ -75,7 +71,6 @@ function mapDasAsset(a: any): AssetInfo {
     collection: group?.group_value ?? null,
     standard: a.interface === "MplCoreAsset" ? "core" : "tm",
     compressed: Boolean(a.compression?.compressed),
-    programmable: a.interface === "ProgrammableNFT",
   };
 }
 
@@ -96,43 +91,18 @@ function mapCoreAsset(a: {
         : null,
     standard: "core",
     compressed: false,
-    programmable: false,
   };
 }
 
+/** Metaplex Core collections only: `timy_escrow::create_sale` requires a Core `CollectionV1`. */
 export async function getCollectionInfo(address: string): Promise<CollectionInfo> {
-  // Core first: cheap single-account fetch, works on any RPC.
+  let col;
   try {
-    const col = await fetchCollection(umi, publicKey(address));
-    return {
-      address,
-      name: col.name,
-      standard: "core",
-      authorities: [String(col.updateAuthority)],
-    };
+    col = await fetchCollection(umi, publicKey(address));
   } catch {
-    /* not a Core collection — try DAS for Token-Metadata */
+    throw badRequest("collection_not_found", "Address is not a Metaplex Core collection on this network.");
   }
-  if (!env.dasRpcUrl) {
-    throw badRequest(
-      "collection_not_found",
-      "Address is not a Metaplex Core collection on this network. Token-Metadata collections require DAS_RPC_URL to be configured.",
-    );
-  }
-  let asset: any;
-  try {
-    asset = await dasCall<any>("getAsset", { id: address });
-  } catch {
-    throw badRequest("collection_not_found", "No collection found at this address on Devnet.");
-  }
-  const authorities: string[] = (asset.authorities ?? []).map((x: any) => x.address);
-  if (asset.ownership?.owner) authorities.push(asset.ownership.owner);
-  return {
-    address,
-    name: asset.content?.metadata?.name ?? "Unnamed collection",
-    standard: asset.interface === "MplCoreCollection" ? "core" : "tm",
-    authorities,
-  };
+  return { address, name: col.name, updateAuthority: String(col.updateAuthority) };
 }
 
 /** Collections the indexer has confirmed as synced (it never un-syncs one). */
@@ -175,7 +145,7 @@ export async function listAssetsOwnedBy(
 }
 
 /** Chain (DAS / mpl-core scan) only — never the indexer. */
-export async function listAssetsOwnedByRpc(owner: string, collection: string): Promise<AssetInfo[]> {
+async function listAssetsOwnedByRpc(owner: string, collection: string): Promise<AssetInfo[]> {
   if (env.dasRpcUrl) {
     const result = await dasCall<{ items: any[] }>("searchAssets", {
       ownerAddress: owner,

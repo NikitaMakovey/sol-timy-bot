@@ -5,8 +5,8 @@
 #   docker compose down              # stop
 #
 # The DB (SQLite) and uploaded banners live in the `timy-data` volume so they
-# survive restarts. The treasury keypair produced by the seed script is bind-
-# mounted from ./server/.keys so `treasury` sale mode works inside the container.
+# survive restarts. The server holds no keypair: tickets are sold through the
+# non-custodial timy_escrow program (hosts and buyers sign in their wallets).
 #
 # Override devnet/RPC/secret settings via a root .env file or your shell, e.g.:
 #   RPC_URL=... DAS_RPC_URL=... SESSION_SECRET=... docker compose up
@@ -37,8 +37,6 @@ services:
       SESSION_SECRET: "${SESSION_SECRET:-timy-dev-secret-change-me}"
       DATABASE_URL: "file:/data/dev.db"
       UPLOAD_DIR: "/data/uploads"
-      TREASURY_KEYPAIR_PATH: "/app/server/.keys/treasury.json"
-      TREASURY_SECRET: "${TREASURY_SECRET:-}"
       # --- chain indexer + escrow (empty INDEXER_URL = indexer disabled) ---
       INDEXER_URL: "${INDEXER_URL:-}"
       INDEXER_API_TOKEN: "${INDEXER_API_TOKEN:-timy-dev-indexer-token-change-me}"
@@ -46,7 +44,6 @@ services:
       ESCROW_PROGRAM_ID: "${ESCROW_PROGRAM_ID:-8M89GNxqsGKevFWS1CfwsGgcq3iQnon28yKzajYRz8UV}"
     volumes:
       - timy-data:/data
-      - ./server/.keys:/app/server/.keys
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s

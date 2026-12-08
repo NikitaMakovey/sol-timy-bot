@@ -55,16 +55,10 @@ pub fn handler(ctx: Context<Buy>, order_ref: [u8; 32], max_price_lamports: u64) 
     require!(!sale.paused, EscrowError::Paused);
     // The buyer signs against a quoted price; a host `update_sale` landing
     // first must not be able to charge more than that.
-    require!(
-        sale.price_lamports <= max_price_lamports,
-        EscrowError::PriceChanged
-    );
+    require!(sale.price_lamports <= max_price_lamports, EscrowError::PriceChanged);
 
     let asset = load_asset(&accts.asset)?;
-    require!(
-        asset.collection() == Some(sale.collection),
-        EscrowError::WrongCollection
-    );
+    require!(asset.collection() == Some(sale.collection), EscrowError::WrongCollection);
     require_keys_eq!(asset.owner, sale.key(), EscrowError::AssetNotInSale);
 
     // `init_if_needed` leaves a fresh receipt zeroed; anything else must be ours.
@@ -75,10 +69,7 @@ pub fn handler(ctx: Context<Buy>, order_ref: [u8; 32], max_price_lamports: u64) 
         require_keys_eq!(receipt.buyer, accts.buyer.key());
     }
     if sale.max_per_wallet > 0 {
-        require!(
-            receipt.count < sale.max_per_wallet,
-            EscrowError::WalletLimitReached
-        );
+        require!(receipt.count < sale.max_per_wallet, EscrowError::WalletLimitReached);
     }
 
     // Leg 1: payment. Leg 2: delivery. Both or neither (same instruction).
@@ -87,10 +78,7 @@ pub fn handler(ctx: Context<Buy>, order_ref: [u8; 32], max_price_lamports: u64) 
         system_program::transfer(
             CpiContext::new(
                 accts.system_program.key(),
-                system_program::Transfer {
-                    from: accts.buyer.to_account_info(),
-                    to: accts.payout.to_account_info(),
-                },
+                system_program::Transfer { from: accts.buyer.to_account_info(), to: accts.payout.to_account_info() },
             ),
             price,
         )?;
@@ -110,11 +98,7 @@ pub fn handler(ctx: Context<Buy>, order_ref: [u8; 32], max_price_lamports: u64) 
         },
         &[seeds],
     )?;
-    require_keys_eq!(
-        load_asset(&accts.asset)?.owner,
-        accts.buyer.key(),
-        EscrowError::AssetNotInSale
-    );
+    require_keys_eq!(load_asset(&accts.asset)?.owner, accts.buyer.key(), EscrowError::AssetNotInSale);
 
     let sale_key = ctx.accounts.sale.key();
     let buyer_key = ctx.accounts.buyer.key();

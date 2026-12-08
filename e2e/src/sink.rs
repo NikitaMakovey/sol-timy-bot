@@ -235,7 +235,7 @@ mod tests {
     async fn records_and_rejects_bad_signatures() {
         let sink = Sink::start("0123456789abcdef").await.unwrap();
         let http = reqwest::Client::new();
-        let body = r#"{"id":"s:0","kind":"payment","data":{}}"#;
+        let body = r#"{"id":"s:0","kind":"deposit","data":{}}"#;
         let ok = http
             .post(&sink.url)
             .header(SIGNATURE_HEADER, sign(b"0123456789abcdef", body.as_bytes()))
@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(unavailable.status(), 503);
         let ds = sink.deliveries();
         assert_eq!(ds.len(), 3);
-        assert!(ds[0].signature_ok && ds[0].accepted() && ds[0].kind() == "payment");
+        assert!(ds[0].signature_ok && ds[0].accepted() && ds[0].kind() == "deposit");
         assert!(!ds[1].signature_ok && !ds[1].accepted());
         assert!(ds[2].signature_ok && !ds[2].accepted());
         assert_eq!(sink.accepted_by_id()["s:0"].len(), 1);

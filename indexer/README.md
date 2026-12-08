@@ -5,9 +5,9 @@ Chain indexer for SolTimy. The binding contract is
 
 What it does:
 
-- detects **memo payments** (System transfer + SPL Memo with an order id) to watched payout wallets;
 - decodes **`timy_escrow` events** (`TicketPurchased` / `TicketDeposited` / `TicketWithdrawn`) from
-  `Program data:` logs;
+  `Program data:` logs into `escrow_purchase` / `deposit` / `withdraw` webhooks (plus `reverted`
+  if a confirmed tx is later dropped);
 - keeps a **slot-versioned mpl-core ownership table** in Postgres (snapshot + per-tx refresh);
 - pushes **HMAC-signed webhooks** to the server (`POST /internal/chain-events`) through a
   transactional outbox with retries;
@@ -77,7 +77,7 @@ completes (30 s grace), then the process exits.
 |---|---|
 | `GET /health` | `{ok, lastSlot, lagSlots}`; 503 if Postgres is unreachable |
 | `GET /metrics` | Prometheus text |
-| `POST /v1/watch` (bearer) | `{addresses?, collections?}` → starts watching, snapshots collections |
+| `POST /v1/watch` (bearer) | `{addresses?, collections?}` → starts watching (e.g. Sale PDAs; the escrow program is always watched), snapshots collections |
 | `GET /v1/assets/:id` | `AssetDto` |
 | `GET /v1/owners/:wallet/assets?collection=` | `{items: AssetDto[]}` |
 | `GET /v1/collections/:c` | `{collection, watched, snapshotSlot}` — data is authoritative only when watched and snapshotted |
@@ -91,7 +91,7 @@ completes (30 s grace), then the process exits.
 |---|---|
 | `chain.rs` | `ChainSource` trait (+ `rpc.rs` JSON-RPC impl, `fake.rs` in-memory impl and tx builder) |
 | `ingest.rs` | per-address cursor backfill, per-signature processing, ownership refresh, snapshots |
-| `decoder/` | memo payments, log-frame attribution (skips precompiles), Anchor event decoding |
+| `decoder/` | log-frame attribution (skips precompiles), Anchor event decoding, order-ref validation |
 | `core_asset.rs` | mpl-core `AssetV1` / `CollectionV1` parser and memcmp bytes |
 | `store.rs` + `migrations/` | Postgres schema and the atomic per-signature commit |
 | `finalizer.rs` | `getSignatureStatuses` promotion; guarded revert (blockhash expired, tx gone) |
@@ -105,7 +105,7 @@ completes (30 s grace), then the process exits.
 cargo test                     # unit + decoder fixture tests; DB tests are listed as "ignored"
 
 # DB-backed tests (idempotent reprocess, slot-monotonic upsert, SKIP LOCKED with 2 workers,
-# revert/cancel, dead-letter, API). Each test creates and drops its own database.
+# revert/cancel, dead-letter, API, forward migrations). Each test creates and drops its own database.
 docker run -d --name timy-pg-test -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:17
 TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/postgres cargo test -- --include-ignored
 
@@ -117,10 +117,9 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 
 A DB test started without `TEST_DATABASE_URL` fails instead of silently passing.
 
-Fixtures in `tests/fixtures/`: the memo/system ones (`memo_payment_legacy`, `two_memos`,
-`underpaid_split`, `failed_payment`, `v0_payment_lookup`) are verbatim `getTransaction`
-results captured from `solana-test-validator` 4.1.1; `escrow_buy` / `escrow_deposit` use the
-same shape with `Program data:` logs built from the documented event layout. Real program
+Fixtures in `tests/fixtures/`: `v0_lookup_table` (v0 tx with an address lookup table) and
+`failed_tx` are verbatim `getTransaction` results captured from `solana-test-validator` 4.1.1;
+`escrow_buy` / `escrow_deposit` use the same shape with `Program data:` logs built from the documented event layout. Real program
 output is additionally decoded end-to-end by `e2e/` (scenario b and the load test).
 
 The full-stack tests (real validator + both programs + this binary as a subprocess, including

@@ -61,24 +61,17 @@ impl IngestConfig {
     }
 }
 
-/// Watched-address sets the decoder and ownership logic need.
+/// Watched-address sets the ownership logic needs.
 #[derive(Debug, Clone, Default)]
 pub struct WatchSets {
-    pub payouts: HashSet<String>,
     pub collections: HashSet<String>,
 }
 
 impl WatchSets {
     pub fn from_watched(watched: &[Watched]) -> Self {
-        let mut s = WatchSets::default();
-        for w in watched {
-            match w.kind {
-                WatchKind::Address => s.payouts.insert(w.address.clone()),
-                WatchKind::Collection => s.collections.insert(w.address.clone()),
-                WatchKind::Program => false,
-            };
-        }
-        s
+        let collections =
+            watched.iter().filter(|w| w.kind == WatchKind::Collection).map(|w| w.address.clone()).collect();
+        WatchSets { collections }
     }
 }
 
@@ -253,14 +246,12 @@ impl Indexer {
             processed.err = tx.err().cloned();
             processed.recent_blockhash = tx.transaction.message.recent_blockhash.clone();
             if processed.err.is_none() {
-                let ctx =
-                    DecodeContext { escrow_program_id: &self.cfg.escrow_program_id, payout_wallets: &sets.payouts };
+                let ctx = DecodeContext { escrow_program_id: &self.cfg.escrow_program_id };
                 let decoded = decoder::decode_transaction(&tx, ctx);
                 for w in &decoded.warnings {
                     warn!(signature = %info.signature, warning = %w, "decoder warning");
                 }
-                let event_assets: HashSet<String> =
-                    decoded.events.iter().filter_map(|e| e.data.asset().map(str::to_owned)).collect();
+                let event_assets: HashSet<String> = decoded.events.iter().map(|e| e.data.asset().to_owned()).collect();
                 let candidates = touched_asset_candidates(&tx, &event_assets, sets);
                 processed.events = decoded.events;
                 processed.review = decoded.review;

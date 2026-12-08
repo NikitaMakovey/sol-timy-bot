@@ -39,10 +39,7 @@ pub fn handler(ctx: Context<Withdraw>) -> Result<()> {
     let accts = &ctx.accounts;
     let sale = &accts.sale;
     let asset = load_asset(&accts.asset)?;
-    require!(
-        asset.collection() == Some(sale.collection),
-        EscrowError::WrongCollection
-    );
+    require!(asset.collection() == Some(sale.collection), EscrowError::WrongCollection);
     require_keys_eq!(asset.owner, sale.key(), EscrowError::AssetNotInSale);
 
     let bump = [sale.bump];
@@ -59,21 +56,10 @@ pub fn handler(ctx: Context<Withdraw>) -> Result<()> {
         },
         &[seeds],
     )?;
-    require_keys_eq!(
-        load_asset(&accts.asset)?.owner,
-        accts.host.key(),
-        EscrowError::AssetNotInSale
-    );
+    require_keys_eq!(load_asset(&accts.asset)?.owner, accts.host.key(), EscrowError::AssetNotInSale);
 
     let sale = &mut ctx.accounts.sale;
-    sale.withdrawn = sale
-        .withdrawn
-        .checked_add(1)
-        .ok_or(EscrowError::MathOverflow)?;
-    emit!(TicketWithdrawn {
-        sale: sale.key(),
-        asset: ctx.accounts.asset.key(),
-        withdrawn: sale.withdrawn,
-    });
+    sale.withdrawn = sale.withdrawn.checked_add(1).ok_or(EscrowError::MathOverflow)?;
+    emit!(TicketWithdrawn { sale: sale.key(), asset: ctx.accounts.asset.key(), withdrawn: sale.withdrawn });
     Ok(())
 }

@@ -1,8 +1,8 @@
 use anchor_lang::prelude::*;
 
 use crate::core_asset::load_collection;
-use crate::instructions::update_sale::check_free_sale_limit;
 use crate::error::EscrowError;
+use crate::instructions::update_sale::check_free_sale_limit;
 use crate::state::Sale;
 use crate::SALE_SEED;
 
@@ -34,18 +34,9 @@ pub struct CreateSale<'info> {
     pub system_program: Program<'info, System>,
 }
 
-pub fn handler(
-    ctx: Context<CreateSale>,
-    event_id: [u8; 32],
-    price_lamports: u64,
-    max_per_wallet: u16,
-) -> Result<()> {
+pub fn handler(ctx: Context<CreateSale>, event_id: [u8; 32], price_lamports: u64, max_per_wallet: u16) -> Result<()> {
     let collection = load_collection(&ctx.accounts.collection)?;
-    require_keys_eq!(
-        collection.update_authority,
-        ctx.accounts.host.key(),
-        EscrowError::NotHost
-    );
+    require_keys_eq!(collection.update_authority, ctx.accounts.host.key(), EscrowError::NotHost);
     require!(!collection.plugins.is_forbidden(), EscrowError::ForbiddenPlugin);
     check_free_sale_limit(price_lamports, max_per_wallet)?;
 

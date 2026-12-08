@@ -1,8 +1,6 @@
 use anchor_lang::prelude::*;
 
-use crate::core_asset::{
-    cpi_transfer_v1, load_asset, load_collection, TransferV1Accounts, MPL_CORE_ID,
-};
+use crate::core_asset::{cpi_transfer_v1, load_asset, load_collection, TransferV1Accounts, MPL_CORE_ID};
 use crate::error::EscrowError;
 use crate::events::TicketDeposited;
 use crate::state::Sale;
@@ -41,10 +39,7 @@ pub struct Deposit<'info> {
 pub fn handler(ctx: Context<Deposit>) -> Result<()> {
     let accts = &ctx.accounts;
     let asset = load_asset(&accts.asset)?;
-    require!(
-        asset.collection() == Some(accts.sale.collection),
-        EscrowError::WrongCollection
-    );
+    require!(asset.collection() == Some(accts.sale.collection), EscrowError::WrongCollection);
     // mpl-core's TransferV1 also accepts a (Permanent)TransferDelegate as
     // authority; only the host's own tickets may be deposited.
     require_keys_eq!(asset.owner, accts.host.key(), EscrowError::AssetNotOwnedByHost);
@@ -65,18 +60,10 @@ pub fn handler(ctx: Context<Deposit>) -> Result<()> {
         &[],
     )?;
     // Defence in depth: the CPI must have handed custody to the Sale PDA.
-    require_keys_eq!(
-        load_asset(&accts.asset)?.owner,
-        accts.sale.key(),
-        EscrowError::AssetNotInSale
-    );
+    require_keys_eq!(load_asset(&accts.asset)?.owner, accts.sale.key(), EscrowError::AssetNotInSale);
 
     let sale = &mut ctx.accounts.sale;
     sale.listed = sale.listed.checked_add(1).ok_or(EscrowError::MathOverflow)?;
-    emit!(TicketDeposited {
-        sale: sale.key(),
-        asset: ctx.accounts.asset.key(),
-        listed: sale.listed,
-    });
+    emit!(TicketDeposited { sale: sale.key(), asset: ctx.accounts.asset.key(), listed: sale.listed });
     Ok(())
 }

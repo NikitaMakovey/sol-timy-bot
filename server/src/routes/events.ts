@@ -1,36 +1,18 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { PublicKey } from "@solana/web3.js";
 import { db } from "../db.js";
 import { optionalAuth, requireAuth, walletOf, walletOrNull } from "../plugins/auth.js";
 import { AppError, badRequest, conflict, forbidden, notFound } from "../lib/errors.js";
 import { gatedEvent, publicUser, teaserEvent } from "../lib/serialize.js";
-import { holdsCollectionAsset, listAssetsOwnedByRpc } from "../lib/assets.js";
-import { getInventory, sellerWalletFor } from "../lib/inventory.js";
-import { treasury } from "../lib/solana.js";
+import { holdsCollectionAsset } from "../lib/assets.js";
+import { getInventory } from "../lib/inventory.js";
 import { registerWatch } from "../lib/indexer.js";
 import { deriveSalePda, escrowProgramId, eventIdHex } from "../lib/escrow.js";
 import type { Services } from "../services.js";
 
-type SellMode = "treasury" | "escrow";
-
-/**
- * `sellMode` input: omitted → "treasury". "host_signed" (never implemented,
- * superseded by "escrow" per docs/ARCHITECTURE-rust.md §3) is rejected with
- * an explicit error instead of being silently remapped — a host asking for
- * self-custody must not end up in a mode with different custody semantics.
- */
-function parseSellMode(v: unknown): SellMode {
-  if (v === undefined || v === null || v === "treasury") return "treasury";
-  if (v === "escrow") return "escrow";
-  if (v === "host_signed") {
-    throw badRequest("sell_mode_renamed", 'sellMode "host_signed" was replaced by "escrow"');
-  }
-  throw badRequest("bad_field", "sellMode must be treasury | escrow");
-}
-
 /** Static escrow parameters for an event (what the host needs for `create_sale`). */
-function escrowInfo(e: { id: string; escrowSale: string | null; payoutWallet: string; collectionAddress: string; priceLamports: bigint }) {
-  if (!e.escrowSale) return null;
+function escrowInfo(e: { id: string; escrowSale: string; payoutWallet: string; collectionAddress: string; priceLamports: bigint }) {
   return {
     programId: escrowProgramId.toBase58(),
     sale: e.escrowSale,
@@ -41,14 +23,16 @@ function escrowInfo(e: { id: string; escrowSale: string | null; payoutWallet: st
   };
 }
 
-/** Best-effort, non-blocking: the indexer should watch this event's chain addresses. */
-function watchEventAddresses(e: { payoutWallet: string; collectionAddress: string; escrowSale: string | null }) {
-  void registerWatch({ addresses: [e.payoutWallet, e.escrowSale], collections: [e.collectionAddress] });
+/**
+ * Best-effort, non-blocking: the indexer should watch this event's Sale PDA
+ * and snapshot its collection (the escrow program itself is always watched).
+ */
+function watchEventAddresses(e: { collectionAddress: string; escrowSale: string }) {
+  void registerWatch({ addresses: [e.escrowSale], collections: [e.collectionAddress] });
 }
 
-/** Escrow: is the Sale created on chain yet? `null` = could not tell (RPC down). */
-async function saleState(services: Services, sale: string | null) {
-  if (!sale) return null;
+/** Is the Sale created on chain yet? `null` = could not tell (RPC down). */
+async function saleState(services: Services, sale: string) {
   try {
     const acc = await services.fetchSaleAccount(new PublicKey(sale));
     if (!acc) return { initialized: false as const };
@@ -125,15 +109,16 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
-   * Create an event by LINKING an existing collection (spec §6.2). The chain
-   * is consulted to prove the collection exists and the host controls it —
-   * nothing is ever minted.
+   * Create an event by LINKING an existing Metaplex Core collection whose
+   * update authority is the host (spec §6.2; required by `create_sale`).
+   * Nothing is minted. The Sale PDA is derived from host + Event.id and
+   * returned so the host can sign `timy_escrow::create_sale`; order creation
+   * answers 409 sale_not_initialized until that account exists.
    */
   app.post("/events", { preHandler: requireAuth }, async (req) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const host = walletOf(req);
 
-    const sellMode = parseSellMode(b.sellMode);
     const status = b.status === "draft" ? "draft" : "published";
     const startAt = new Date(String(b.startAt ?? ""));
     if (Number.isNaN(startAt.getTime())) throw badRequest("bad_field", "startAt must be an ISO date");
@@ -144,59 +129,36 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
 
     // --- collection verification (spec §6.2 step 2) ---
     const info = await app.services.getCollectionInfo(collectionAddress);
-    const hostControls = info.authorities.includes(host);
-    if (sellMode === "escrow" && (info.standard !== "core" || !hostControls)) {
-      // create_sale requires a Core CollectionV1 whose update_authority is the host.
+    if (info.updateAuthority !== host) {
       throw badRequest(
         "collection_not_controlled",
         "Escrow sales need a Metaplex Core collection whose update authority is your wallet",
       );
     }
-    let holdsInventory = false;
-    if (!hostControls) {
-      const seller = sellMode === "treasury" && treasury ? treasury.publicKey.toBase58() : host;
-      // Straight from the chain: the indexer has not seen a brand-new collection yet.
-      holdsInventory = (await listAssetsOwnedByRpc(seller, collectionAddress)).length > 0;
-    }
-    if (!hostControls && !holdsInventory) {
-      throw badRequest(
-        "collection_not_controlled",
-        "Your wallet is not an authority of this collection and no inventory was found — link a collection you own",
-      );
-    }
 
-    // The Sale PDA is derived from Event.id, which only exists after insert,
-    // so escrow events are created "pending": escrowSale is set here and the
-    // host then calls create_sale on chain. Order creation verifies the Sale
-    // account exists (409 sale_not_initialized until then).
-    const event = await db.$transaction(async (tx) => {
-      const created = await tx.event.create({
-        data: {
-          hostWallet: host,
-          title: assertStr(b.title, "title", 1, 120),
-          description: assertStr(b.description ?? "", "description", 0, 5000),
-          bannerUrl: typeof b.bannerUrl === "string" && b.bannerUrl ? b.bannerUrl : null,
-          startAt,
-          durationMinutes: assertInt(b.durationMinutes, "durationMinutes", 15, 7 * 24 * 60),
-          locationName: assertStr(b.locationName, "locationName", 1, 120),
-          locationAddress: assertStr(b.locationAddress, "locationAddress", 1, 300),
-          lat: typeof b.lat === "number" ? b.lat : null,
-          lng: typeof b.lng === "number" ? b.lng : null,
-          priceLamports,
-          payoutWallet,
-          collectionAddress,
-          collectionName: info.name,
-          sellMode,
-          status,
-        },
-        include: { host: true },
-      });
-      if (sellMode !== "escrow") return created;
-      return tx.event.update({
-        where: { id: created.id },
-        data: { escrowSale: deriveSalePda(new PublicKey(host), created.id)[0].toBase58() },
-        include: { host: true },
-      });
+    // Pre-generated so the Sale PDA (seeded by sha256(id)) is known at insert.
+    const id = randomUUID();
+    const event = await db.event.create({
+      data: {
+        id,
+        hostWallet: host,
+        title: assertStr(b.title, "title", 1, 120),
+        description: assertStr(b.description ?? "", "description", 0, 5000),
+        bannerUrl: typeof b.bannerUrl === "string" && b.bannerUrl ? b.bannerUrl : null,
+        startAt,
+        durationMinutes: assertInt(b.durationMinutes, "durationMinutes", 15, 7 * 24 * 60),
+        locationName: assertStr(b.locationName, "locationName", 1, 120),
+        locationAddress: assertStr(b.locationAddress, "locationAddress", 1, 300),
+        lat: typeof b.lat === "number" ? b.lat : null,
+        lng: typeof b.lng === "number" ? b.lng : null,
+        priceLamports,
+        payoutWallet,
+        collectionAddress,
+        collectionName: info.name,
+        escrowSale: deriveSalePda(new PublicKey(host), id)[0].toBase58(),
+        status,
+      },
+      include: { host: true },
     });
     watchEventAddresses(event);
 
@@ -228,7 +190,7 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
     if (b.lng !== undefined) data.lng = typeof b.lng === "number" ? b.lng : null;
     if (b.priceLamports !== undefined) {
       const price = BigInt(assertInt(b.priceLamports, "priceLamports", 0, 9e15));
-      if (existing.sellMode === "escrow" && price !== existing.priceLamports && existing.escrowSale) {
+      if (price !== existing.priceLamports) {
         // Buyers pay Sale.price_lamports. The listing may only change to the
         // price already on chain (send update_sale first), so the price shown
         // can never silently differ from the price charged.
@@ -249,7 +211,7 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
     }
     if (b.payoutWallet !== undefined) {
       const payout = assertPubkey(b.payoutWallet, "payoutWallet");
-      if (existing.sellMode === "escrow" && payout !== existing.payoutWallet) {
+      if (payout !== existing.payoutWallet) {
         // Sale.payout is fixed at create_sale; update_sale cannot change it.
         throw badRequest("payout_immutable", "The payout wallet of an escrow sale is fixed on-chain");
       }
@@ -261,8 +223,8 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
       data.status = b.status;
     }
 
-    // Escrow: the price buyers pay is Sale.price_lamports; order creation
-    // quotes it and `buy` carries it as max_price_lamports.
+    // The price buyers pay is Sale.price_lamports; order creation quotes it
+    // and `buy` carries it as max_price_lamports.
     const event = await db.event.update({ where: { id }, data, include: { host: true } });
     watchEventAddresses(event);
     return { event: teaserEvent(event), escrow: escrowInfo(event) };
@@ -300,7 +262,7 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
         capacity: inv.available.length + inv.reservedMints.length + inv.soldCount,
       };
     } catch {
-      inventory = null; // e.g. treasury not configured — teaser still renders
+      inventory = null; // chain/indexer hiccup — teaser still renders
     }
 
     const unlocked = isHost || isHolder;
@@ -335,7 +297,7 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  /** Host dashboard: live inventory, orders, tickets, deposit target (spec §6.2 step 4). */
+  /** Host dashboard: on-chain Sale state, orders, tickets (spec §6.2 step 4). */
   app.get("/events/:id/dashboard", { preHandler: requireAuth }, async (req) => {
     const { id } = req.params as { id: string };
     const event = await db.event.findUnique({ where: { id } });
@@ -351,27 +313,8 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
       db.ticket.findMany({ where: { eventId: id }, include: { holder: true } }),
     ]);
 
-    let inventoryAssets: Array<{ id: string; name: string; image: string | null }> = [];
-    let inventoryError: string | null = null;
-    try {
-      const inv = await getInventory(event);
-      inventoryAssets = inv.available.map((a) => ({ id: a.id, name: a.name, image: a.image }));
-    } catch (e) {
-      inventoryError = e instanceof Error ? e.message : "inventory unavailable";
-    }
-
     return {
-      sellerWallet: (() => {
-        try {
-          return sellerWalletFor(event);
-        } catch {
-          return null;
-        }
-      })(),
-      inventory: { available: inventoryAssets, error: inventoryError },
-      escrow: event.sellMode === "escrow"
-        ? { ...escrowInfo(event), onChain: await saleState(app.services, event.escrowSale) }
-        : null,
+      escrow: { ...escrowInfo(event), onChain: await saleState(app.services, event.escrowSale) },
       soldCount: tickets.length,
       checkedInCount: tickets.filter((t) => t.checkedInAt).length,
       orders: orders.map((o) => ({
@@ -379,8 +322,7 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
         status: o.status,
         priceLamports: Number(o.priceLamports),
         nftMint: o.nftMint,
-        paymentSig: o.paymentSig,
-        transferSig: o.transferSig,
+        buySig: o.buySig,
         failReason: o.failReason,
         createdAt: o.createdAt,
         buyer: publicUser(o.buyer),

@@ -5,9 +5,8 @@ import { PublicKey } from "@solana/web3.js";
 import { db } from "../db.js";
 import { env } from "../env.js";
 import { AppError, badRequest, unauthorized } from "../lib/errors.js";
-import { applyEscrowPurchase, applyTreasuryPayment } from "../lib/fulfillment.js";
+import { applyEscrowPurchase } from "../lib/fulfillment.js";
 import { eventIdHex } from "../lib/escrow.js";
-import type { Services } from "../services.js";
 
 /**
  * Indexer → server webhook (docs/ARCHITECTURE-rust.md §2 "Webhook → server").
@@ -18,30 +17,33 @@ import type { Services } from "../services.js";
  * Delivery is at-least-once, so handling is idempotent by envelope `id`:
  *  - a `ProcessedChainEvent` row is written only AFTER the event was applied;
  *    a redelivery of a recorded id answers 200 `{ duplicate: true }`.
- *  - outcomes that can never succeed (unknown order, wrong payer, …) are
+ *  - outcomes that can never succeed (unknown sale, no matching order, …) are
  *    recorded as `ignored:<reason>` and answered 200 — retrying is pointless.
- *  - transient failures (RPC/transfer/DB) answer 5xx and are NOT recorded,
- *    so the indexer's backoff retries them; the handlers below are idempotent.
+ *  - transient failures (DB) answer 5xx and are NOT recorded, so the
+ *    indexer's backoff retries them; the handlers below are idempotent.
+ *  - a well-formed envelope of a kind this server does not handle is answered
+ *    200 and recorded as `ignored:unsupported_kind` (forward compatible: the
+ *    outbox stops redelivering it). Kinds handled: escrow_purchase, deposit,
+ *    withdraw, reverted.
  *
  * `reverted` (a confirmed tx dropped by the cluster) never deletes anything:
  *  - original never received → tombstone row under the original's id
  *    (`ignored:reverted_before_delivery`), so the original is never applied;
- *  - treasury payment on an order not yet delivered → order `failed` (`payment_reverted`),
- *    which releases its reservation;
- *  - anything already delivered (treasury transfer sent / escrow ticket) →
- *    order keeps its status, `failReason = chain_reverted:<originalId>` flags it
- *    for the host, the Ticket row stays (check-in re-verifies ownership on chain,
- *    so a stale row can never admit anyone) and an error is logged.
+ *  - an applied escrow purchase → order keeps its status,
+ *    `failReason = chain_reverted:<originalId>` flags it for the host, the
+ *    Ticket row stays (check-in re-verifies ownership on chain, so a stale row
+ *    can never admit anyone) and an error is logged.
  */
 
 export const SIGNATURE_HEADER = "x-timy-signature";
 
-const KINDS = ["payment", "escrow_purchase", "deposit", "withdraw", "reverted"] as const;
+export const KINDS = ["escrow_purchase", "deposit", "withdraw", "reverted"] as const;
 type ChainEventKind = (typeof KINDS)[number];
 
 export interface ChainEventEnvelope {
   id: string;
-  kind: ChainEventKind;
+  /** Any non-empty string; kinds outside `KINDS` are acknowledged and ignored. */
+  kind: string;
   slot: number;
   signature: string;
   commitment: "confirmed" | "finalized";
@@ -76,22 +78,14 @@ function pubkey(data: Record<string, unknown>, key: string): string {
   }
 }
 
-function lamports(data: Record<string, unknown>, key: string): bigint {
-  const v = data[key];
-  if (typeof v !== "string" || !/^\d{1,20}$/.test(v)) {
-    throw badRequest("bad_payload", `data.${key} must be a decimal string`);
-  }
-  return BigInt(v);
-}
-
 export function parseEnvelope(body: unknown): ChainEventEnvelope {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw badRequest("bad_payload", "body must be a JSON object");
   }
   const b = body as Record<string, unknown>;
   if (typeof b.id !== "string" || !b.id || b.id.length > 200) throw badRequest("bad_payload", "id is required");
-  if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind)) {
-    throw badRequest("bad_payload", `kind must be one of ${KINDS.join(" | ")}`);
+  if (typeof b.kind !== "string" || !/^[a-z_]{1,64}$/.test(b.kind)) {
+    throw badRequest("bad_payload", "kind must be a lowercase identifier");
   }
   if (typeof b.signature !== "string" || !b.signature) throw badRequest("bad_payload", "signature is required");
   if (typeof b.slot !== "number" || !Number.isInteger(b.slot) || b.slot < 0) {
@@ -105,7 +99,7 @@ export function parseEnvelope(body: unknown): ChainEventEnvelope {
   }
   return {
     id: b.id,
-    kind: b.kind as ChainEventKind,
+    kind: b.kind,
     slot: b.slot,
     signature: b.signature,
     commitment: b.commitment,
@@ -117,19 +111,6 @@ export function parseEnvelope(body: unknown): ChainEventEnvelope {
 interface Handled {
   outcome: string;
   orderId: string | null;
-}
-
-async function handlePayment(services: Services, ev: ChainEventEnvelope): Promise<Handled> {
-  const orderId = str(ev.data, "orderId");
-  const p = {
-    orderId,
-    payer: pubkey(ev.data, "payer"),
-    payTo: pubkey(ev.data, "payTo"),
-    lamports: lamports(ev.data, "lamports"),
-    signature: ev.signature,
-  };
-  const { outcome } = await applyTreasuryPayment(services, p);
-  return { outcome, orderId };
 }
 
 async function handleEscrowPurchase(ev: ChainEventEnvelope): Promise<Handled> {
@@ -153,7 +134,7 @@ async function handleReverted(ev: ChainEventEnvelope, log: FastifyRequest["log"]
   if (!original) {
     // The original was never applied here. Store a tombstone under its id so
     // a late (or concurrent, still-retrying) delivery of it is a duplicate
-    // and can never apply a payment that no longer exists on chain.
+    // and can never apply a purchase that no longer exists on chain.
     try {
       await db.processedChainEvent.create({
         data: {
@@ -181,32 +162,30 @@ async function handleReverted(ev: ChainEventEnvelope, log: FastifyRequest["log"]
   }
 
   const order = await db.order.findUnique({ where: { id: original.orderId } });
-  if (!order || order.paymentSig !== original.signature) {
+  if (!order || order.buySig !== original.signature) {
     return { outcome: "applied", orderId: original.orderId };
   }
-  if (original.kind === "payment" && order.status === "paid") {
-    await db.order.updateMany({
-      where: { id: order.id, status: "paid" },
-      data: { status: "failed", failReason: "payment_reverted", closedAt: new Date() },
-    });
-    log.warn({ orderId: order.id, originalId }, "payment reverted before delivery — order failed");
-  } else {
-    await db.order.update({
-      where: { id: order.id },
-      data: { failReason: `chain_reverted:${originalId}` },
-    });
-    log.error(
-      { orderId: order.id, originalId, kind: original.kind, status: order.status },
-      "chain event reverted after delivery — order flagged for host review, ticket kept",
-    );
-  }
+  await db.order.update({
+    where: { id: order.id },
+    data: { failReason: `chain_reverted:${originalId}` },
+  });
+  log.error(
+    { orderId: order.id, originalId, kind: original.kind, status: order.status },
+    "chain event reverted after delivery — order flagged for host review, ticket kept",
+  );
   return { outcome: "applied", orderId: order.id };
 }
 
-async function dispatch(services: Services, ev: ChainEventEnvelope, req: FastifyRequest): Promise<Handled> {
+function isHandledKind(kind: string): kind is ChainEventKind {
+  return (KINDS as readonly string[]).includes(kind);
+}
+
+async function dispatch(ev: ChainEventEnvelope, req: FastifyRequest): Promise<Handled> {
+  if (!isHandledKind(ev.kind)) {
+    req.log.warn({ id: ev.id, kind: ev.kind }, "unsupported chain event kind — acknowledged and ignored");
+    return { outcome: "ignored:unsupported_kind", orderId: null };
+  }
   switch (ev.kind) {
-    case "payment":
-      return handlePayment(services, ev);
     case "escrow_purchase":
       return handleEscrowPurchase(ev);
     case "deposit":
@@ -248,10 +227,9 @@ export async function internalRoutes(app: FastifyInstance): Promise<void> {
 
     let handled: Handled;
     try {
-      handled = await dispatch(app.services, ev, req);
+      handled = await dispatch(ev, req);
     } catch (e) {
-      // 4xx = the facts can never be applied (closed order, sold out after
-      // payment → refund_due, …): record so redeliveries stop. 5xx = retry.
+      // 4xx = the facts can never be applied: record so redeliveries stop. 5xx = retry.
       if (e instanceof AppError && e.statusCode < 500 && e.code !== "bad_payload") {
         handled = {
           outcome: `ignored:${e.code}`,

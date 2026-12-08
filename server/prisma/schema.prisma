@@ -1,8 +1,10 @@
 // sol-timy off-chain data. Ownership truth lives on-chain; this DB stores event
 // content, orders, and the check-in log (spec §5). SQLite for the hackathon —
 // swap the datasource to postgres for production without model changes.
-// NOTE: sellMode/status/Order.status are strings (SQLite has no enums);
-// valid values are enforced in route handlers.
+// Tickets are sold only through the non-custodial `timy_escrow` program: the
+// buyer's `buy` tx pays the host and moves the NFT atomically; the server
+// never holds a key. NOTE: Event.status / Order.status are strings (SQLite
+// has no enums); valid values are enforced in route handlers.
 
 generator client {
   provider = "prisma-client-js"
@@ -43,12 +45,9 @@ model Event {
   payoutWallet      String
   collectionAddress String
   collectionName    String? // cached at creation so the feed doesn't hit the chain
-  // treasury | escrow. Legacy rows may still hold "host_signed" (never
-  // sellable — it always returned 501); the API refuses it on input and
-  // order creation answers 409 sell_mode_unsupported for such rows.
-  sellMode          String   @default("treasury")
-  // escrow mode only: Sale PDA = findProgramAddress(["sale", sha256(id)], ESCROW_PROGRAM_ID)
-  escrowSale        String?  @unique
+  // timy_escrow Sale PDA = findProgramAddress(["sale", host, sha256(id)], ESCROW_PROGRAM_ID).
+  // Derived at creation; the host then signs create_sale on chain.
+  escrowSale        String   @unique
   status            String   @default("published") // draft | published | ended
   createdAt         DateTime @default(now())
 
@@ -65,11 +64,11 @@ model Order {
   event         Event     @relation(fields: [eventId], references: [id])
   buyerWallet   String
   buyer         User      @relation(fields: [buyerWallet], references: [wallet])
-  status        String // pending | paid | fulfilled | refund_due | failed
-  // treasury: memo payment tx; escrow: the atomic `buy` tx (also = transferSig)
-  priceLamports BigInt
-  paymentSig    String?   @unique
-  transferSig   String?
+  status        String // pending | fulfilled | failed
+  priceLamports BigInt // the on-chain Sale price quoted at reservation (= max_price_lamports)
+  // The atomic `timy_escrow::buy` tx (payment + NFT delivery). Not unique:
+  // one tx may carry several `buy` instructions, one per order_ref.
+  buySig        String?
   nftMint       String? // the asset reserved for / delivered by this order
   failReason    String?
   createdAt     DateTime  @default(now())
@@ -77,6 +76,7 @@ model Order {
 
   @@index([eventId, status])
   @@index([buyerWallet])
+  @@index([buySig])
 }
 
 model Ticket {
@@ -99,7 +99,7 @@ model Ticket {
 // only after the event was applied, so a crash mid-handler is retried.
 model ProcessedChainEvent {
   id         String    @id
-  kind       String // payment | escrow_purchase | deposit | withdraw | reverted | unknown (tombstone)
+  kind       String // escrow_purchase | deposit | withdraw | reverted | other kinds (ignored) | unknown (tombstone)
   signature  String
   orderId    String?
   outcome    String // applied | ignored:<reason> | recorded

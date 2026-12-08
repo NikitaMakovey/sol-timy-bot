@@ -173,7 +173,7 @@ async fn race(h: &Harness, args: &Args) -> Result<bool> {
     let t_setup = Instant::now();
     eprintln!("[loadgen] creating collection + {m} assets + sale");
     let es = Arc::new(EscrowSale::create(chain, m, args.price_lamports, 1).await?);
-    api.watch(&[es.payout.to_string()], &[es.collection.to_string()]).await?;
+    api.watch(&[es.sale.to_string()], &[es.collection.to_string()]).await?;
     es.deposit(chain, &es.assets).await?;
     h.sink
         .wait_until("all deposit webhooks", Duration::from_secs(180), |ds| {
