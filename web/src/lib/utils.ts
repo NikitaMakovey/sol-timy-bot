@@ -9,10 +9,21 @@ export function shortAddress(addr: string | null | undefined, chars = 4): string
   return `${addr.slice(0, chars)}…${addr.slice(-chars)}`;
 }
 
-export function lamportsToSol(lamports: number): string {
-  if (lamports === 0) return "Free";
-  const sol = lamports / 1_000_000_000;
+export function lamportsToSol(lamports: number | bigint): string {
+  if (Number(lamports) === 0) return "Free";
+  const sol = Number(lamports) / 1_000_000_000;
   return `${sol.toLocaleString(undefined, { maximumFractionDigits: 4 })} SOL`;
+}
+
+/**
+ * Parse a user-entered SOL amount ("1", "0.25", "1,5") into lamports exactly
+ * (string arithmetic, no float rounding). Throws on invalid input.
+ */
+export function solToLamports(input: string): bigint {
+  const s = input.trim().replace(",", ".");
+  const m = /^(\d+)(?:\.(\d{0,9}))?$/.exec(s);
+  if (!m) throw new Error("Enter a SOL amount like 0.5 (max 9 decimals)");
+  return BigInt(m[1]) * 1_000_000_000n + BigInt((m[2] ?? "").padEnd(9, "0") || "0");
 }
 
 export function formatDay(isoDay: string): string {

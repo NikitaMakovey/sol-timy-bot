@@ -13,3 +13,7 @@ server/seed-output.json
 
 # logs
 *.log
+
+# rust
+target/
+escrow/keys/

@@ -7,6 +7,7 @@ import {
 import { umi } from "./solana.js";
 import { env } from "../env.js";
 import { AppError, badRequest } from "./errors.js";
+import { indexer, toAssetInfo, type IndexerClient } from "./indexer.js";
 
 /**
  * Chain reads. The platform never mints — it only answers three questions:
@@ -17,7 +18,19 @@ import { AppError, badRequest } from "./errors.js";
  * Preferred path is the DAS API (works for Core + Token-Metadata). Without a
  * DAS_RPC_URL we fall back to mpl-core account scans on the plain RPC, which
  * covers Core collections — enough to run the whole demo keylessly.
+ *
+ * When INDEXER_URL is set, (2) and (3) are answered by timy-indexer first
+ * (O(1) reads from its slot-versioned ownership table); any indexer error,
+ * timeout or "unknown asset" falls back to the DAS/RPC path below. Owner
+ * listings come from the indexer only for collections it reports as watched
+ * AND snapshotted: an empty list from an indexer that never indexed the
+ * collection (Token-Metadata, or a Core collection not backfilled yet) would
+ * otherwise read as "holds nothing".
  */
+
+function indexerFallback(what: string, e: unknown): void {
+  console.warn(`[assets] indexer ${what} failed, falling back to RPC: ${e instanceof Error ? e.message : e}`);
+}
 
 export interface AssetInfo {
   id: string;
@@ -122,11 +135,47 @@ export async function getCollectionInfo(address: string): Promise<CollectionInfo
   };
 }
 
+/** Collections the indexer has confirmed as synced (it never un-syncs one). */
+const syncedCollections = new Set<string>();
+
+/** Is the indexer's ownership data for `collection` complete? Cached once true. */
+export async function indexerHasCollection(client: IndexerClient, collection: string): Promise<boolean> {
+  if (syncedCollections.has(collection)) return true;
+  const s = await client.collectionStatus(collection);
+  const synced = s.watched && s.snapshotSlot !== null;
+  if (synced) syncedCollections.add(collection);
+  return synced;
+}
+
+/** Test hook. */
+export function resetIndexerCollectionCache(): void {
+  syncedCollections.clear();
+}
+
 /** All assets of `collection` currently held by `owner`. */
 export async function listAssetsOwnedBy(
   owner: string,
   collection: string,
+  client: IndexerClient | null = indexer,
 ): Promise<AssetInfo[]> {
+  if (client) {
+    let items: AssetInfo[] | null = null;
+    try {
+      if (await indexerHasCollection(client, collection)) {
+        items = (await client.listOwnerAssets(owner, collection))
+          .map(toAssetInfo)
+          .filter((a) => a.collection === collection && a.owner === owner && !a.compressed);
+      }
+    } catch (e) {
+      indexerFallback("listOwnerAssets", e);
+    }
+    if (items) return items;
+  }
+  return listAssetsOwnedByRpc(owner, collection);
+}
+
+/** Chain (DAS / mpl-core scan) only — never the indexer. */
+export async function listAssetsOwnedByRpc(owner: string, collection: string): Promise<AssetInfo[]> {
   if (env.dasRpcUrl) {
     const result = await dasCall<{ items: any[] }>("searchAssets", {
       ownerAddress: owner,
@@ -141,6 +190,19 @@ export async function listAssetsOwnedBy(
 }
 
 export async function getAssetInfo(id: string): Promise<AssetInfo | null> {
+  if (indexer) {
+    try {
+      const dto = await indexer.getAsset(id);
+      // null = not indexed (e.g. collection not watched yet) — ask the chain.
+      if (dto) return toAssetInfo(dto);
+    } catch (e) {
+      indexerFallback("getAsset", e);
+    }
+  }
+  return getAssetInfoRpc(id);
+}
+
+async function getAssetInfoRpc(id: string): Promise<AssetInfo | null> {
   if (env.dasRpcUrl) {
     try {
       const asset = await dasCall<any>("getAsset", { id });

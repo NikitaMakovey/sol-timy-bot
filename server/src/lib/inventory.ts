@@ -10,8 +10,12 @@ import { AppError } from "./errors.js";
  * by in-flight orders. Sold = Ticket rows (assets already transferred out).
  */
 
-const RESERVATION_TTL_MS = 15 * 60 * 1000;
+export const RESERVATION_TTL_MS = 15 * 60 * 1000;
 
+/**
+ * Wallet whose holdings ARE the inventory: the treasury key (treasury mode)
+ * or the Sale PDA, which is the Core owner of deposited assets (escrow mode).
+ */
 export function sellerWalletFor(event: Event): string {
   if (event.sellMode === "treasury") {
     if (!treasury) {
@@ -19,7 +23,17 @@ export function sellerWalletFor(event: Event): string {
     }
     return treasury.publicKey.toBase58();
   }
-  return event.hostWallet;
+  if (event.sellMode === "escrow") {
+    if (!event.escrowSale) {
+      throw new AppError(409, "sale_not_configured", "Escrow event has no Sale PDA");
+    }
+    return event.escrowSale;
+  }
+  throw new AppError(
+    409,
+    "sell_mode_unsupported",
+    `Sell mode "${event.sellMode}" is not supported — recreate the event with sellMode "escrow"`,
+  );
 }
 
 /** Fail pending orders whose payment window lapsed, releasing their reserved NFT. */

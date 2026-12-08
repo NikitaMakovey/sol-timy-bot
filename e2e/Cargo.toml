@@ -1,0 +1,52 @@
+[package]
+name = "timy-e2e"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95" # let-chains, AtomicU32::try_update; repo pins 1.100.1 via mise
+publish = false
+description = "End-to-end + load tests for SolTimy: solana-test-validator + timy_escrow + mpl-core + timy-indexer + Postgres + webhook sink"
+
+# Own workspace: never part of escrow/ or indexer/.
+[workspace]
+
+[lib]
+name = "timy_e2e"
+path = "src/lib.rs"
+
+[[bin]]
+name = "loadgen"
+path = "src/bin/loadgen.rs"
+
+[dependencies]
+# Byte layouts, PDAs, instruction builders and event decoding of the program.
+timy-escrow-client = { path = "../escrow/client" }
+
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+libc = "0.2"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
+tokio = { version = "1", features = ["full"] }
+
+# Same Solana type lines as the indexer (agave 4.x) and the escrow client
+# (solana-pubkey 4 / solana-instruction 3.5 → 4.x), so no conversions needed.
+solana-client = "4.4"
+solana-commitment-config = "3"
+solana-hash = "4"
+solana-instruction-error = "3"
+solana-keypair = "4"
+solana-rpc-client-api = "4.4"
+solana-signature = "3"
+solana-signer = "4"
+solana-system-interface = { version = "3.3", features = ["bincode"] }
+solana-transaction = "5.1"
+solana-transaction-error = "4"
+solana-transaction-status-client-types = "4.4"

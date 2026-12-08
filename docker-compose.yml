@@ -10,6 +10,16 @@
 #
 # Override devnet/RPC/secret settings via a root .env file or your shell, e.g.:
 #   RPC_URL=... DAS_RPC_URL=... SESSION_SECRET=... docker compose up
+#
+# Optional chain indexer (Rust, docs/ARCHITECTURE-rust.md §2) + its Postgres live
+# behind the `indexer` profile, so the default `up` is unchanged:
+#
+#   make up-indexer
+#   # = INDEXER_URL=http://indexer:8790 docker compose --profile indexer up --build -d
+#
+# Without INDEXER_URL the server reads ownership via RPC/DAS as before. The two
+# shared secrets (INDEXER_API_TOKEN, INDEXER_WEBHOOK_SECRET, >= 16 chars) are read
+# by both the server and the indexer from the same variables; change them outside dev.
 
 services:
   server:
@@ -29,6 +39,11 @@ services:
       UPLOAD_DIR: "/data/uploads"
       TREASURY_KEYPAIR_PATH: "/app/server/.keys/treasury.json"
       TREASURY_SECRET: "${TREASURY_SECRET:-}"
+      # --- chain indexer + escrow (empty INDEXER_URL = indexer disabled) ---
+      INDEXER_URL: "${INDEXER_URL:-}"
+      INDEXER_API_TOKEN: "${INDEXER_API_TOKEN:-timy-dev-indexer-token-change-me}"
+      INDEXER_WEBHOOK_SECRET: "${INDEXER_WEBHOOK_SECRET:-timy-dev-webhook-secret-change-me}"
+      ESCROW_PROGRAM_ID: "${ESCROW_PROGRAM_ID:-8M89GNxqsGKevFWS1CfwsGgcq3iQnon28yKzajYRz8UV}"
     volumes:
       - timy-data:/data
       - ./server/.keys:/app/server/.keys
@@ -53,5 +68,55 @@ services:
     depends_on:
       - server
 
+  # ---- optional: `--profile indexer` ----------------------------------------
+  postgres:
+    image: postgres:17
+    profiles: ["indexer"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: timy
+      POSTGRES_PASSWORD: "${INDEXER_PG_PASSWORD:-timy-dev-pg}"
+      POSTGRES_DB: timy_indexer
+    volumes:
+      - timy-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U timy -d timy_indexer"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  indexer:
+    build:
+      context: ./indexer
+      dockerfile: Dockerfile
+    profiles: ["indexer"]
+    restart: unless-stopped
+    ports:
+      - "8790:8790"
+    environment:
+      RPC_URL: "${INDEXER_RPC_URL:-${RPC_URL:-https://api.devnet.solana.com}}"
+      # Empty disables WS hints; periodic polling still covers everything.
+      WS_URL: "${INDEXER_WS_URL:-wss://api.devnet.solana.com}"
+      DATABASE_URL: "postgres://timy:${INDEXER_PG_PASSWORD:-timy-dev-pg}@postgres:5432/timy_indexer"
+      ESCROW_PROGRAM_ID: "${ESCROW_PROGRAM_ID:-8M89GNxqsGKevFWS1CfwsGgcq3iQnon28yKzajYRz8UV}"
+      SERVER_WEBHOOK_URL: "http://server:8787/internal/chain-events"
+      INDEXER_WEBHOOK_SECRET: "${INDEXER_WEBHOOK_SECRET:-timy-dev-webhook-secret-change-me}"
+      INDEXER_API_TOKEN: "${INDEXER_API_TOKEN:-timy-dev-indexer-token-change-me}"
+      LISTEN_ADDR: "0.0.0.0:8790"
+      POLL_INTERVAL_MS: "${INDEXER_POLL_INTERVAL_MS:-5000}"
+      COMMITMENT: "confirmed"
+      LOG_FORMAT: "json"
+      RUST_LOG: "${INDEXER_RUST_LOG:-info,timy_indexer=info}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8790/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
 volumes:
   timy-data:
+  timy-pg:

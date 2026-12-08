@@ -1,0 +1,26 @@
+[package]
+name = "timy-escrow-tests"
+version = "0.1.0"
+description = "litesvm integration tests for timy_escrow against the real mpl-core binary"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+timy-escrow-client = { path = "../client" }
+litesvm = "=0.18.3"
+solana-keypair = "3.1"
+solana-signer = "3.0"
+solana-transaction = "4.1.5"
+solana-transaction-error = "3.4"
+solana-instruction-error = "2.5"
+solana-account = "4.3"
+
+[dev-dependencies]
+# Only used to cross-check the client's hand-written layouts against the
+# Anchor-generated ones (host build, no entrypoint).
+timy-escrow = { path = "../programs/timy-escrow", features = ["no-entrypoint"] }
+anchor-lang = "=1.2.2"

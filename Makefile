@@ -10,6 +10,17 @@ NAME  ?= SolTimy Demo Tickets
 # Compose command (v2 plugin). Override with COMPOSE=... if needed.
 COMPOSE ?= docker compose
 
+# ---- Rust stack (escrow / indexer / e2e) ------------------------------------
+# Test Postgres used by indexer DB tests and e2e (container `timy-pg-test`).
+PG_TEST_CONTAINER ?= timy-pg-test
+PG_TEST_PORT      ?= 55432
+PG_TEST_IMAGE     ?= postgres:17
+TEST_DATABASE_URL ?= postgres://postgres:postgres@127.0.0.1:$(PG_TEST_PORT)/postgres
+# Load test: extra loadgen flags and report path. The default does NOT overwrite the
+# checked-in docs/loadtest-results.md; pass LOADTEST_OUT=docs/loadtest-results.md to do so.
+LOADGEN_ARGS ?=
+LOADTEST_OUT ?= e2e/target/loadtest-results.md
+
 .DEFAULT_GOAL := help
 
 .PHONY: help
@@ -23,6 +34,9 @@ help: ## Show this help
 	@echo "  make seed HOST=<PHANTOM_PUBKEY> # dev-only: mint a demo collection on Devnet"
 	@echo "  make dev                        # run server (:8787) + web (:5173)"
 	@echo "  make up                         # same, but in Docker (kept alive)"
+	@echo "  make up-indexer                 # Docker stack + Postgres + Rust chain indexer"
+	@echo "  make escrow-test indexer-test   # Rust unit/integration suites"
+	@echo "  make e2e / make loadtest        # Rust e2e (test-validator) / escrow buy race"
 
 # ============================================================================
 # Local (Node) workflow — mirrors the README quickstart
@@ -70,8 +84,8 @@ web: ## Run only the web app (:5173)
 build: ## Type-check + build both apps
 	npm run build
 
-.PHONY: e2e
-e2e: ## Full end-to-end test (needs a running server + seeded collection)
+.PHONY: server-e2e
+server-e2e: ## TS end-to-end test of the API (needs a running server + seeded collection)
 	npm run e2e -w server
 
 .PHONY: smoke
@@ -126,3 +140,60 @@ docker-seed: ## Dev-only: run the demo seeder inside Docker (requires HOST=<pubk
 .PHONY: docker-clean
 docker-clean: ## Stop the stack and delete its data volume (destroys DB + uploads)
 	$(COMPOSE) down -v
+
+.PHONY: up-indexer
+up-indexer: ## Docker: stack + Postgres + Rust indexer (profile `indexer`), detached
+	INDEXER_URL=http://indexer:8790 $(COMPOSE) --profile indexer up --build -d
+	@echo "\n✅ Web: http://localhost:5173   API: http://localhost:8787/health   Indexer: http://localhost:8790/health"
+
+.PHONY: down-indexer
+down-indexer: ## Docker: stop the stack including the indexer profile
+	$(COMPOSE) --profile indexer down
+
+# ============================================================================
+# Rust stack — escrow program, chain indexer, e2e + load tests
+# (docs/ARCHITECTURE-rust.md). cargo comes from the repo's mise.toml toolchain.
+# ============================================================================
+
+.PHONY: escrow-build
+escrow-build: ## Build the timy_escrow program (.so) and check its program id
+	$(MAKE) -C escrow build
+
+.PHONY: escrow-test
+escrow-test: ## Build + run escrow unit and litesvm integration tests
+	$(MAKE) -C escrow test
+
+.PHONY: pg-test
+pg-test: ## Start (or create) the test Postgres container `timy-pg-test`
+	@docker start $(PG_TEST_CONTAINER) >/dev/null 2>&1 \
+	  || docker run -d --name $(PG_TEST_CONTAINER) -e POSTGRES_PASSWORD=postgres \
+	       -p $(PG_TEST_PORT):5432 $(PG_TEST_IMAGE) >/dev/null
+	@for i in $$(seq 1 30); do \
+	  docker exec $(PG_TEST_CONTAINER) pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1 \
+	    && { echo "Postgres ready: $(TEST_DATABASE_URL)"; exit 0; }; \
+	  sleep 1; \
+	done; echo "Postgres in $(PG_TEST_CONTAINER) did not become ready"; exit 1
+
+.PHONY: indexer-test
+indexer-test: pg-test ## Indexer tests incl. the Postgres-backed ones (starts pg-test)
+	cd indexer && TEST_DATABASE_URL=$(TEST_DATABASE_URL) cargo test -- --include-ignored
+
+.PHONY: indexer-build
+indexer-build: ## Build the indexer release binary (used by e2e / loadtest)
+	cd indexer && cargo build --release
+
+.PHONY: indexer
+indexer: ## Run the indexer locally (needs indexer/.env, see indexer/.env.example)
+	@test -f indexer/.env || { echo "❌ indexer/.env missing: cp indexer/.env.example indexer/.env"; exit 1; }
+	cd indexer && cargo run --release
+
+.PHONY: e2e
+e2e: escrow-build indexer-build pg-test ## Rust e2e: test-validator + Postgres + indexer + webhook sink (~2.5 min)
+	cd e2e && cargo test -- --include-ignored
+
+.PHONY: loadtest
+loadtest: escrow-build indexer-build pg-test ## Escrow buy race via loadgen (LOADGEN_ARGS=..., LOADTEST_OUT=...)
+	cd e2e && cargo run --release --bin loadgen -- --out $(abspath $(LOADTEST_OUT)) $(LOADGEN_ARGS)
+
+.PHONY: rust-test
+rust-test: escrow-test indexer-test e2e ## All Rust suites: escrow, indexer (+DB), e2e

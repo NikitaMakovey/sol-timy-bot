@@ -23,6 +23,7 @@ export function teaserEvent(e: Event & { host?: User }) {
     collectionAddress: e.collectionAddress,
     collectionName: e.collectionName,
     sellMode: e.sellMode,
+    escrowSale: e.escrowSale,
     status: e.status,
     hostWallet: e.hostWallet,
     host: publicUser(e.host),

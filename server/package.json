@@ -11,7 +11,8 @@
     "db:setup": "prisma migrate dev --name init --skip-seed",
     "db:generate": "prisma generate",
     "seed:collection": "tsx scripts/seed-demo-collection.ts",
-    "e2e": "tsx scripts/e2e-smoke.ts"
+    "e2e": "tsx scripts/e2e-smoke.ts",
+    "test:chain-events": "tsx scripts/integration-chain-events.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.3.0",

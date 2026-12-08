@@ -79,10 +79,42 @@ printed by the seed script.
 - **pNFT / compressed NFTs:** detected and excluded from sellable inventory (transfer
   support is a production hardening item).
 
+## Rust: on-chain escrow + chain indexer
+
+Two Rust components replace the MVP's weakest parts (client-reported payments, two-step
+pay-then-transfer, custodial treasury key, per-request DAS/GPA ownership reads):
+
+| component | what | docs |
+|---|---|---|
+| [`escrow/`](./escrow) | `timy_escrow` Anchor program: `buy` pays the host **and** transfers the Core NFT in one atomic instruction; inventory is held by a PDA | [escrow/README.md](./escrow/README.md) |
+| [`indexer/`](./indexer) | `timy-indexer` (tokio, sqlx/Postgres, axum): detects memo payments + escrow events, slot-versioned ownership table, HMAC webhooks via a transactional outbox | [indexer/README.md](./indexer/README.md) |
+| [`e2e/`](./e2e) | full-stack tests on `solana-test-validator` (incl. `kill -9` crash recovery) and the `loadgen` race | [e2e/README.md](./e2e/README.md) |
+
+- Binding contract (byte layouts, seeds, events, HTTP/webhook payloads): [`docs/ARCHITECTURE-rust.md`](./docs/ARCHITECTURE-rust.md)
+- Load test report: [`docs/loadtest-results.md`](./docs/loadtest-results.md)
+- Case study (in Russian): [`docs/CASE-STUDY.md`](./docs/CASE-STUDY.md)
+
+```bash
+make escrow-build     # cargo build-sbf + program id check
+make escrow-test      # litesvm tests against the real mpl_core.so
+make indexer-test     # unit + Postgres-backed tests (starts the timy-pg-test container)
+make e2e              # validator + Postgres + indexer + webhook sink (~2.5 min)
+make loadtest         # escrow buy race; LOADGEN_ARGS="--buyers 60 --assets 15" LOADTEST_OUT=...
+make indexer          # run the indexer locally (indexer/.env)
+make up-indexer       # Docker: server + web + Postgres + indexer (compose profile `indexer`)
+```
+
+Rust toolchain comes from `mise.toml` (1.100.1); the escrow build also needs
+`cargo-build-sbf` and the Solana CLI (`solana-test-validator` for e2e). The previous
+`make e2e` (TS API end-to-end against Devnet) is now `make server-e2e`.
+
 ## Environment
 
 `server/.env` — `RPC_URL`, `DAS_RPC_URL?`, `TREASURY_SECRET` or `TREASURY_KEYPAIR_PATH`,
-`SESSION_SECRET`, `DATABASE_URL`, `PORT`, `WEB_ORIGIN`, `UPLOAD_DIR`.
+`SESSION_SECRET`, `DATABASE_URL`, `PORT`, `WEB_ORIGIN`, `UPLOAD_DIR`; optional indexer
+wiring `INDEXER_URL`, `INDEXER_API_TOKEN`, `INDEXER_WEBHOOK_SECRET`, `ESCROW_PROGRAM_ID`
+(unset `INDEXER_URL` → RPC/DAS as before).
+`indexer/.env` — see [`indexer/.env.example`](./indexer/.env.example).
 `web/.env` — `VITE_API_BASE_URL`, `VITE_RPC_URL`, `VITE_PHANTOM_APP_ID?` (from
 [phantom.com/portal](https://phantom.com/portal); enables Google/Apple embedded wallets —
 required later for the Telegram Mini App, optional for the extension-based demo).

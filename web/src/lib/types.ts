@@ -9,6 +9,8 @@ export interface User extends PublicUser {
   contact: string | null;
 }
 
+export type SellMode = "treasury" | "escrow" | "host_signed";
+
 export interface EventTeaser {
   id: string;
   title: string;
@@ -20,7 +22,9 @@ export interface EventTeaser {
   priceLamports: number;
   collectionAddress: string;
   collectionName: string | null;
-  sellMode: "treasury" | "host_signed";
+  sellMode: SellMode;
+  /** Sale PDA of the timy_escrow program (sellMode = "escrow"); null until the host signs create_sale */
+  escrowSale?: string | null;
   status: "draft" | "published" | "ended";
   hostWallet: string;
   host: PublicUser | null;
@@ -70,6 +74,40 @@ export interface PaymentIntent {
   payTo: string;
   lamports: number;
   memo: string;
+}
+
+/** Returned by POST /events/:id/orders for sellMode = "escrow" (contract §3). */
+export interface EscrowIntent {
+  mode: "escrow";
+  programId: string;
+  sale: string;
+  /** Core asset reserved for this order (held by the Sale PDA) */
+  asset: string;
+  /** 32-byte order_ref = utf8(Order.id) zero-padded; hex-encoded when orderRefEncoding = "hex" */
+  orderRef: string;
+  orderRefEncoding?: "hex" | "utf8";
+  collection?: string;
+  payout?: string;
+  receipt?: string;
+  priceLamports?: number;
+  /** u64 decimal string: the `max_price_lamports` the buy ix carries (= the quoted on-chain price) */
+  maxPriceLamports?: string;
+}
+
+/** Escrow parameters attached to an event by the server (sellMode = "escrow"). */
+export interface EventEscrowInfo {
+  programId: string;
+  sale: string;
+  eventIdHex: string;
+  payout: string;
+  collection: string;
+  priceLamports: number;
+}
+
+export interface CreateOrderResponse {
+  order: Order;
+  payment: PaymentIntent | null;
+  escrow?: EscrowIntent | null;
 }
 
 export interface Ticket {

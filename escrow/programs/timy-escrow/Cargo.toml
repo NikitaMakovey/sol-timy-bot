@@ -1,0 +1,33 @@
+[package]
+name = "timy-escrow"
+version = "0.1.0"
+description = "SolTimy escrow: atomic SOL payment + mpl-core ticket transfer"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "timy_escrow"
+
+[features]
+default = []
+no-entrypoint = []
+cpi = ["no-entrypoint"]
+no-idl = []
+no-log-ix-name = []
+custom-heap = []
+custom-panic = []
+anchor-debug = []
+idl-build = ["anchor-lang/idl-build"]
+
+[dependencies]
+anchor-lang = { version = "=1.2.2", features = ["init-if-needed"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+
+# cargo 1.100 reports anchor-lang as unused when checking the non-`--lib`
+# target set (false positive: every module uses it via the Anchor macros).
+[lints.cargo]
+unused_dependencies = "allow"

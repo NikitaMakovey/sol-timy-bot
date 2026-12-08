@@ -1,0 +1,19 @@
+[package]
+name = "timy-escrow-client"
+version = "0.1.0"
+description = "Off-chain helpers for timy_escrow: PDAs, instruction builders, account + event decoding (no Anchor)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Solana types: solana-pubkey 4.x (= solana-address 2.x `Address`) and
+# solana-instruction 3.x (>=3.5 re-exports solana-instruction 4.x). These are
+# the type lines used by agave 4.x crates (solana-client/rpc-client 4.x,
+# solana-sdk 4.x/5.x components) and litesvm 0.18, so `Pubkey`/`Instruction`
+# from this crate interoperate with them without conversion.
+[dependencies]
+solana-pubkey = { version = "4.3", features = ["curve25519", "std"] }
+solana-instruction = { version = "3.5", features = ["std"] }
+sha2 = "0.10"
+base64 = "0.22"
+thiserror = "2"

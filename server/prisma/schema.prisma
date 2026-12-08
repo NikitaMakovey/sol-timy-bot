@@ -43,7 +43,12 @@ model Event {
   payoutWallet      String
   collectionAddress String
   collectionName    String? // cached at creation so the feed doesn't hit the chain
-  sellMode          String   @default("treasury") // treasury | host_signed
+  // treasury | escrow. Legacy rows may still hold "host_signed" (never
+  // sellable — it always returned 501); the API refuses it on input and
+  // order creation answers 409 sell_mode_unsupported for such rows.
+  sellMode          String   @default("treasury")
+  // escrow mode only: Sale PDA = findProgramAddress(["sale", sha256(id)], ESCROW_PROGRAM_ID)
+  escrowSale        String?  @unique
   status            String   @default("published") // draft | published | ended
   createdAt         DateTime @default(now())
 
@@ -61,6 +66,7 @@ model Order {
   buyerWallet   String
   buyer         User      @relation(fields: [buyerWallet], references: [wallet])
   status        String // pending | paid | fulfilled | refund_due | failed
+  // treasury: memo payment tx; escrow: the atomic `buy` tx (also = transferSig)
   priceLamports BigInt
   paymentSig    String?   @unique
   transferSig   String?
@@ -86,4 +92,20 @@ model Ticket {
 
   @@index([eventId])
   @@index([wallet])
+}
+
+// Webhook dedupe ledger for POST /internal/chain-events (indexer outbox
+// delivers at-least-once; `id` = "<signature>:<ixIndex>"). A row is written
+// only after the event was applied, so a crash mid-handler is retried.
+model ProcessedChainEvent {
+  id         String    @id
+  kind       String // payment | escrow_purchase | deposit | withdraw | reverted | unknown (tombstone)
+  signature  String
+  orderId    String?
+  outcome    String // applied | ignored:<reason> | recorded
+  receivedAt DateTime  @default(now())
+  revertedAt DateTime? // set when a later `reverted` event names this id
+
+  @@index([signature])
+  @@index([orderId])
 }

@@ -10,6 +10,9 @@ import { Badge } from "@/components/ui/badge";
 import { Avatar } from "@/components/ui/avatar";
 import { useToast } from "@/components/ui/toast";
 import { ScannerPanel } from "@/components/ScannerPanel";
+import { EscrowPanel } from "@/components/EscrowPanel";
+import { useEventSale } from "@/lib/escrowClient";
+import { saleRemaining } from "@/lib/escrow";
 
 type Tab = "overview" | "orders" | "attendees" | "scanner";
 
@@ -37,6 +40,14 @@ export function HostDashboardPage() {
   });
 
   const event = detail?.event;
+  const isEscrow = event?.sellMode === "escrow";
+  // Escrow stock lives on-chain (Sale PDA counters); treasury stock comes from the API.
+  const { sale: escrowSale } = useEventSale(event?.id, event?.hostWallet, isEscrow);
+  const inStock = isEscrow
+    ? escrowSale.data
+      ? saleRemaining(escrowSale.data)
+      : "—"
+    : (data?.inventory.available.length ?? "—");
 
   return (
     <div className="space-y-4 pb-10">
@@ -49,13 +60,14 @@ export function HostDashboardPage() {
           <div className="text-xs text-muted mt-0.5">
             {detail?.gated ? formatDateTime(detail.gated.startAt) : event.startDay} ·{" "}
             {lamportsToSol(event.priceLamports)}
+            {event.status === "draft" && <Badge tone="warn" className="ml-2">draft</Badge>}
           </div>
         )}
       </div>
 
       <div className="grid grid-cols-3 gap-2.5">
         {[
-          { label: "In stock", value: data?.inventory.available.length ?? "—", icon: TicketIcon },
+          { label: "In stock", value: inStock, icon: TicketIcon },
           { label: "Sold", value: data?.soldCount ?? "—", icon: Users },
           { label: "Checked in", value: data?.checkedInCount ?? "—", icon: ScanLine },
         ].map(({ label, value, icon: Icon }) => (
@@ -84,7 +96,9 @@ export function HostDashboardPage() {
         ))}
       </div>
 
-      {tab === "overview" && (
+      {tab === "overview" && event && isEscrow && <EscrowPanel event={event} />}
+
+      {tab === "overview" && !isEscrow && (
         <div className="space-y-4">
           {data?.sellerWallet && (
             <Card>
